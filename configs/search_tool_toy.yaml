@@ -1,0 +1,8 @@
+# 冒烟测试用：不连检索服务，直接用内置玩具语料（BM25）。见 scripts/smoke_gpu.sh
+tools:
+  - class_name: memsearch.verl_ext.search_tool.SearchTool
+    config:
+      type: native
+      retrieval_service_url: toy
+      topk: 3
+      max_doc_chars: 600

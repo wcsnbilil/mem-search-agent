@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memsearch"
+version = "0.1.0"
+description = "Memory-augmented multi-hop search agent: data -> SFT -> GRPO (verl) -> eval"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27",
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+# CPU-only smoke tests
+test = ["pytest", "pytest-asyncio", "rank_bm25", "fastapi", "uvicorn"]
+# retrieval server (install faiss-gpu via conda instead of faiss-cpu if you want GPU search)
+retrieval = ["fastapi", "uvicorn", "faiss-cpu", "transformers", "torch", "rank_bm25", "huggingface_hub"]
+# data building / evaluation clients
+pipeline = ["transformers", "huggingface_hub", "datasets", "matplotlib"]
+
+[tool.setuptools.packages.find]
+include = ["memsearch*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

@@ -1,0 +1,222 @@
+"""LLM backends used OUTSIDE of verl training (teacher data generation, pass-rate filtering, evaluation).
+
+三种后端：
+  ChatLLM      任意 OpenAI 兼容的 chat 接口（教师模型：云端 API 或自己用 vLLM 起的大模型）。
+               工具说明写进 system prompt，历史里的 tool_call / tool 消息摊平成纯文本。
+  TemplateLLM  本地用学生模型的 tokenizer 渲染 chat template，再调 vLLM 的 /v1/completions。
+               这样评测时的 prompt 和 verl 训练时逐 token 一致（包括 tools 的渲染）。
+  ScriptedLLM  测试用，不联网。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import httpx
+
+from memsearch import prompts
+
+
+@dataclass
+class LLMOutput:
+    text: str
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    finish_reason: str | None = None
+
+
+def flatten_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Convert structured tool messages to plain chat text (hermes surface form)."""
+    out: list[dict[str, str]] = []
+    for i, m in enumerate(messages):
+        role, content = m["role"], m.get("content") or ""
+        if role == "system" and i == 0:
+            content += prompts.tools_as_text()
+        if role == "assistant" and m.get("tool_calls"):
+            for tc in m["tool_calls"]:
+                call = json.dumps(tc["function"], ensure_ascii=False)
+                content += f"\n<tool_call>\n{call}\n</tool_call>"
+        if role == "tool":
+            role, content = "user", f"<tool_response>\n{content}\n</tool_response>"
+        out.append({"role": role, "content": content})
+    return out
+
+
+class _HTTPBase:
+    def __init__(self, base_url: str, api_key: str = "EMPTY", timeout: float = 300.0, max_retries: int = 5):
+        self.base_url = base_url.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {api_key}"}
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self._client: httpx.AsyncClient | None = None
+
+    async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=self.timeout, headers=self.headers)
+        last: Exception | None = None
+        for attempt in range(self.max_retries):
+            try:
+                r = await self._client.post(self.base_url + path, json=payload)
+                if r.status_code == 400:  # e.g. context length exceeded: retrying will not help
+                    raise ContextOverflow(r.text[:500])
+                r.raise_for_status()
+                return r.json()
+            except ContextOverflow:
+                raise
+            except Exception as e:  # noqa: BLE001 - network errors, 429, 5xx
+                last = e
+                await asyncio.sleep(min(2**attempt, 30) + random.random())
+        raise RuntimeError(f"LLM request failed after {self.max_retries} retries: {last}")
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+
+class ContextOverflow(Exception):
+    """The server rejected the request (HTTP 400), almost always because the prompt is too long."""
+
+
+class ChatLLM(_HTTPBase):
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str = "EMPTY",
+        temperature: float = 0.7,
+        top_p: float = 1.0,
+        max_tokens: int = 768,
+        extra_body: dict[str, Any] | None = None,
+        **kw: Any,
+    ):
+        super().__init__(base_url, api_key, **kw)
+        self.model, self.temperature, self.top_p, self.max_tokens = model, temperature, top_p, max_tokens
+        self.extra_body = extra_body or {}
+
+    async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        payload = {
+            "model": self.model,
+            "messages": flatten_tool_messages(messages),
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_tokens": self.max_tokens,
+            **self.extra_body,
+        }
+        data = await self._post("/chat/completions", payload)
+        choice, usage = data["choices"][0], data.get("usage") or {}
+        return LLMOutput(
+            text=choice["message"].get("content") or "",
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            finish_reason=choice.get("finish_reason"),
+        )
+
+
+class TemplateLLM(_HTTPBase):
+    """Render the prompt locally with the student's chat template, then call /v1/completions."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        tokenizer_path: str | None = None,
+        api_key: str = "EMPTY",
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        max_tokens: int = 512,
+        chat_template_kwargs: dict[str, Any] | None = None,
+        tokenizer: Any = None,
+        **kw: Any,
+    ):
+        super().__init__(base_url, api_key, **kw)
+        self.model, self.temperature, self.top_p, self.max_tokens = model, temperature, top_p, max_tokens
+        self.chat_template_kwargs = chat_template_kwargs if chat_template_kwargs is not None else {}
+        if tokenizer is None:
+            from transformers import AutoTokenizer
+
+            tokenizer = AutoTokenizer.from_pretrained(tokenizer_path or model)
+        self.tokenizer = tokenizer
+
+    def render(self, messages: list[dict[str, Any]]) -> str:
+        return self.tokenizer.apply_chat_template(
+            messages, tools=prompts.TOOLS, add_generation_prompt=True, tokenize=False, **self.chat_template_kwargs
+        )
+
+    async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        payload = {
+            "model": self.model,
+            "prompt": self.render(messages),
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_tokens": self.max_tokens,
+            "stop": ["<|im_end|>", "<|endoftext|>"],
+        }
+        data = await self._post("/completions", payload)
+        choice, usage = data["choices"][0], data.get("usage") or {}
+        return LLMOutput(
+            text=choice.get("text") or "",
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            finish_reason=choice.get("finish_reason"),
+        )
+
+
+class ScriptedLLM:
+    """Offline backend for tests: policy(messages) -> text. Token counts are whitespace-word counts."""
+
+    def __init__(self, policy: Callable[[list[dict[str, Any]]], str]):
+        self.policy = policy
+
+    async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        text = self.policy(messages)
+        n_prompt = sum(len(json.dumps(m, ensure_ascii=False).split()) for m in messages)
+        return LLMOutput(text=text, prompt_tokens=n_prompt, completion_tokens=len(text.split()))
+
+    async def aclose(self) -> None:
+        return None
+
+
+def add_llm_args(parser: Any, prefix: str = "") -> None:
+    """Shared CLI flags for every script that needs a model endpoint."""
+    p = prefix
+    parser.add_argument(f"--{p}backend", choices=["chat", "template", "toy"], default="template")
+    parser.add_argument(f"--{p}base-url", default="http://127.0.0.1:8001/v1")
+    parser.add_argument(f"--{p}model", default="default")
+    parser.add_argument(f"--{p}api-key", default=None, help="defaults to $OPENAI_API_KEY or EMPTY")
+    parser.add_argument(f"--{p}tokenizer", default=None, help="HF path of the student tokenizer (template backend)")
+    parser.add_argument(f"--{p}temperature", type=float, default=0.0)
+    parser.add_argument(f"--{p}top-p", type=float, default=1.0)
+    parser.add_argument(f"--{p}max-tokens", type=int, default=512)
+    parser.add_argument(
+        f"--{p}enable-thinking",
+        choices=["true", "false", "unset"],
+        default="unset",
+        help="passed to the chat template (Qwen3 hybrid models need false; *-Instruct-2507 has no such switch)",
+    )
+
+
+def build_llm(args: Any, prefix: str = "") -> Any:
+    import os
+
+    g = lambda name: getattr(args, (prefix + name).replace("-", "_"))  # noqa: E731
+    backend = g("backend")
+    api_key = g("api-key") or os.environ.get("OPENAI_API_KEY", "EMPTY")
+    if backend == "toy":
+        from memsearch.retrieval.toy import ToyPolicy
+
+        return ScriptedLLM(ToyPolicy(seed=0, p_wrong=0.3, p_malformed=0.1))
+    if backend == "chat":
+        return ChatLLM(
+            g("base-url"), g("model"), api_key=api_key, temperature=g("temperature"), top_p=g("top-p"),
+            max_tokens=g("max-tokens"),
+        )
+    kwargs = {} if g("enable-thinking") == "unset" else {"enable_thinking": g("enable-thinking") == "true"}
+    return TemplateLLM(
+        g("base-url"), g("model"), tokenizer_path=g("tokenizer"), api_key=api_key, temperature=g("temperature"),
+        top_p=g("top-p"), max_tokens=g("max-tokens"), chat_template_kwargs=kwargs,
+    )

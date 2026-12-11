@@ -1,0 +1,10 @@
+# verl 工具配置：actor_rollout_ref.rollout.multi_turn.tool_config_path 指向这个文件。
+# 工具的 JSON schema 定义在 memsearch/prompts.py，这里不用重复写。
+tools:
+  - class_name: memsearch.verl_ext.search_tool.SearchTool
+    config:
+      type: native
+      # 检索服务地址（scripts/01_launch_retriever.sh 起的服务）；写 toy 则用内置玩具语料
+      retrieval_service_url: http://127.0.0.1:8000
+      topk: 3
+      max_doc_chars: 600
