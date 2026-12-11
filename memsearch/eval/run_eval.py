@@ -5,10 +5,10 @@
         --base-url http://127.0.0.1:8001/v1 --model <served-name> --tokenizer <hf-path> \
         --retriever-url http://127.0.0.1:8000 --out-dir outputs/eval
 
-每个任务文件产出：
-  outputs/eval/<run-name>/<set>/<file>.trajs.jsonl    完整轨迹（bad case 分析的输入，可断点续跑）
-  outputs/eval/<run-name>/<set>/<file>.metrics.json   汇总指标
-评测默认 temperature=0（贪心），保证可复现。
+For each task file this writes:
+  outputs/eval/<run-name>/<set>/<file>.trajs.jsonl    Full trajectories (input to bad-case analysis; resumable).
+  outputs/eval/<run-name>/<set>/<file>.metrics.json   Aggregated metrics.
+Evaluation defaults to temperature=0 (greedy) for reproducibility.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ MEAN_KEYS = ["em", "f1", "cem", "all_correct", "answered", "n_turns", "n_search"
 
 
 def aggregate(trajs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Averages per-trajectory summaries into file-level metrics, with a per-dataset breakdown."""
     n = len(trajs)
     if n == 0:
         return {"n_tasks": 0}
@@ -53,6 +54,7 @@ def aggregate(trajs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def main_async(args: argparse.Namespace) -> None:
+    """Evaluates every task file and prints a summary table."""
     llm, retriever = build_llm(args), build_retriever_client(args.retriever_url)
     cfg = harness_config(args)
     rows = []
@@ -82,6 +84,7 @@ async def main_async(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    """CLI entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", nargs="+", required=True)
     ap.add_argument("--run-name", required=True)

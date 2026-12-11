@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 一次性环境安装（租到机器后先跑这个）。建议 Python 3.10~3.12、CUDA 12.x 的镜像。
-# verl 固定到写代码时核对过接口的那个 commit，避免上游改接口后脚本失效。
+# One-time environment setup. Run this first on a new machine. Expects Python 3.10-3.12 and CUDA 12.x.
+# verl is pinned to the commit this code was validated against, so upstream API changes cannot break the scripts.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
@@ -12,12 +12,12 @@ if [ ! -d "$VERL_DIR" ]; then
 fi
 git -C "$VERL_DIR" fetch --depth 1 origin "$VERL_COMMIT" && git -C "$VERL_DIR" checkout "$VERL_COMMIT"
 
-# verl + vLLM 推理后端（会一并装好匹配版本的 torch）。verl 也支持 `uv sync --extra fsdp --extra vllm`，见其 README。
+# verl plus the vLLM rollout backend (pulls a matching torch). verl also supports `uv sync --extra fsdp --extra vllm`; see its README.
 pip install -e "$VERL_DIR[vllm,gpu]" || pip install -e "$VERL_DIR[vllm]"
 pip install einops cachetools
 
-# 本项目 + 检索 / 数据 / 测试依赖
+# This project, with retrieval / data / test dependencies.
 pip install -e "$ROOT[retrieval,pipeline,test]"
 
-# 装完先跑一遍 CPU 测试，确认 verl 接口和本项目对得上
+# Run the CPU tests to confirm the installed verl matches the interfaces this project relies on.
 cd "$ROOT" && python -m pytest -q

@@ -2,12 +2,14 @@
 
     reward = (1 - w_fmt) * answer_score + w_fmt * format_score - w_rep * repeat_search_rate
 
-- answer_score  k 个问题的平均 F1（默认）/ EM / 两者混合。多目标任务天然有部分分，奖励比 0/1 稠密。
-- format_score  给了完整 <answer> 才有分，分值 = 格式正确的步数占比。
-                作用是冷启动初期防止模型 "格式崩掉" 后拿不到任何信号；权重不能大，否则模型学会只保格式。
-- repeat 惩罚   默认关闭（0），是 bad case 分析后可以打开的旋钮。
+- answer_score  Mean F1 over the k questions by default (EM or a mix is configurable).
+                Multi-objective tasks give partial credit, so the signal is denser than 0/1.
+- format_score  Awarded only when a complete <answer> is given; equals the fraction of
+                well-formed steps. It keeps some signal alive if the format collapses early
+                in training. Keep the weight small, or the model optimizes format alone.
+- repeat penalty  Off by default (0). A knob to enable after bad-case analysis.
 
-所有数值都被裁剪到 [0, 1]。
+The result is clipped to [0, 1].
 """
 
 from __future__ import annotations
@@ -18,12 +20,20 @@ from typing import Any
 
 @dataclass
 class RewardConfig:
+    """Reward weights.
+
+    Attributes:
+        answer_metric: "f1", "em", or "mix" (the mean of the two).
+        format_weight: Weight of the format score; the answer score gets the rest.
+        repeat_penalty: Multiplier on the repeated-search rate, subtracted from the reward.
+    """
     answer_metric: str = "f1"  # "f1" | "em" | "mix"
     format_weight: float = 0.2
     repeat_penalty: float = 0.0
 
     @classmethod
     def from_any(cls, cfg: Any) -> "RewardConfig":
+        """Builds a config from None, a RewardConfig, or any mapping (dict, DictConfig)."""
         if cfg is None:
             return cls()
         if isinstance(cfg, cls):
@@ -46,7 +56,7 @@ def compute_reward(summary: dict[str, Any], cfg: RewardConfig | None = None) -> 
     reward -= cfg.repeat_penalty * summary["repeat_search_rate"]
     reward = float(min(1.0, max(0.0, reward)))
 
-    # 只放数值型字段：verl 会把这些 key 逐个汇总进训练日志（wandb / console）
+    # Numeric fields only: verl aggregates each key into the training logs.
     info = {
         "score": reward,
         "em": float(summary["em"]),

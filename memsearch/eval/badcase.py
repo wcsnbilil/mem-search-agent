@@ -3,26 +3,27 @@
     python -m memsearch.eval.badcase --trajs outputs/eval/sft_memory/scaling/k8.trajs.jsonl \
         --report outputs/badcase/sft_memory_k8.md --examples 5
 
-对每一道答错的问题（一个任务里有 k 道，逐题归因），按下面的顺序判定失败原因。
-顺序即 "证据链"：先看整条轨迹有没有正常结束，再看答案的证据有没有被检索到，
-再看证据有没有被记下来、有没有一路带到最后。
+Each wrong answer is attributed individually (a task has k questions) by walking an
+evidence chain in order: did the trajectory end normally, was the evidence ever
+retrieved, was it written to memory, and was it carried through to the final step.
 
-  任务级（整个任务所有错题共享同一个原因）
-    context_overflow   上下文超长被截断/拒绝            -> full 模式的典型失败，引出 memory
-    budget_exhausted   步数用完还在搜索，没有作答        -> 步数预算 / 奖励里加效率项
-    format_break       某一步没有合法动作，轨迹中断      -> SFT 数据量、格式奖励权重
-  问题级
-    answer_missing     给了 <answer> 但漏了这一题        -> 格式奖励（要求答满 k 行）
-    no_search          整个任务一次都没搜                -> 通过率过滤没把 "靠背" 的题滤掉 / RL 探索
-    retrieval_miss     搜了，但证据从未出现在检索结果里   -> query 质量（RL）、检索器、语料覆盖
-    evidence_ignored   证据出现过，但下一步的 memory 没记 -> 记忆写入问题：SFT 教师轨迹质量、RL
-    memory_lost        记下来过，后来的 memory 把它丢了   -> 记忆保持问题：memory 创新点直接针对的失败
-    wrong_extraction   最终 memory 里有正确答案，却答错了 -> 作答 / 归一化问题，常见于答案粒度不对
-    near_miss          答案部分正确（F1 > 0）            -> 多为标注粒度，优先级低
-    yes_no_or_reason   是非题或推理错误（无法用字符串判证据）-> 需要人工看
+  Task-level (shared by every wrong question in the task)
+    context_overflow   Context exceeded the window.                  -> Structural to full mode; motivates memory.
+    budget_exhausted   Step budget used up, still searching.         -> Step budget, efficiency term in the reward.
+    format_break       A step had no valid action; trajectory ended. -> SFT data volume, format reward weight.
+  Question-level
+    answer_missing     <answer> given but this question skipped.     -> Format reward (requires all k lines).
+    no_search          No search in the whole task.                  -> Pass-rate filter let memorized questions through.
+    retrieval_miss     Searched, but evidence never retrieved.       -> Query quality (RL), retriever, corpus coverage.
+    evidence_ignored   Evidence retrieved but not written to memory. -> Memory writing: teacher data quality, RL.
+    memory_lost        Written once, dropped by a later memory.      -> Memory retention; the failure memory + RL targets.
+    wrong_extraction   Final memory holds the answer, answer wrong.  -> Answering / normalization, often granularity.
+    near_miss          Partially correct (F1 > 0).                   -> Mostly annotation granularity; low priority.
+    yes_no_or_reason   Yes/no or reasoning error.                    -> Not locatable by string match; inspect by hand.
 
-"证据是否出现" 用标准答案字符串是否出现在文本里来近似，这是启发式，不是精确归因；
-报告末尾每类都附原始样例，结论要抽样人工核对后再写进简历 / 汇报。
+"Evidence present" is approximated by whether a gold answer string occurs in the text.
+This is a heuristic, not exact attribution: every category in the report includes raw
+examples, and conclusions should be spot-checked by hand before being reported.
 """
 
 from __future__ import annotations
@@ -41,17 +42,17 @@ CATEGORIES = ["context_overflow", "budget_exhausted", "format_break", "answer_mi
               "yes_no_or_reason"]
 
 SUGGESTIONS = {
-    "context_overflow": "上下文超出窗口。full 模式的结构性问题，用 memory 模式解决；或降低 topk / 截短文档。",
-    "budget_exhausted": "步数预算用完仍未作答。检查是否在重复搜索；可调大 turns_per_question，或在奖励里加重复搜索惩罚。",
-    "format_break": "输出格式崩了导致轨迹中断。增加 SFT 数据 / 轮数，或提高 format_weight。",
-    "answer_missing": "漏答了某一题。教师轨迹里保证答满 k 行；格式奖励已要求答满才给分。",
-    "no_search": "没有搜索直接作答。说明训练题里混入了不需要搜索的题，收紧通过率过滤上限。",
-    "retrieval_miss": "证据从未被检索到。看 query 样例：是 query 写得差（RL 可优化），还是语料里没有（换检索器 / 语料）。",
-    "evidence_ignored": "证据在检索结果里出现过，但没有写进 memory。属于记忆写入问题。",
-    "memory_lost": "答案曾经在 memory 里，后续步骤把它丢了。属于记忆保持问题，是 memory + RL 重点要解决的失败。",
-    "wrong_extraction": "最终 memory 里有正确答案，但作答时选错或格式不对。检查答案归一化和作答格式。",
-    "near_miss": "答案部分正确（如多/少了修饰词）。多为标注粒度问题，可用 F1 奖励缓解。",
-    "yes_no_or_reason": "是非题或比较 / 推理类错误，无法用字符串匹配定位，需要人工看样例。",
+    "context_overflow": "Context exceeded the window. Structural to full mode: use memory mode, or lower topk / shorten passages.",
+    "budget_exhausted": "Step budget used up without answering. Check for repeated searches; raise turns_per_question or enable the repeat penalty.",
+    "format_break": "Output format collapsed and ended the trajectory. Add SFT data or epochs, or raise format_weight.",
+    "answer_missing": "A question was skipped in the answer. Ensure teacher trajectories answer all k lines; the format reward already requires it.",
+    "no_search": "Answered without searching. Training data contains questions that need no search; tighten the pass-rate upper bound.",
+    "retrieval_miss": "Evidence was never retrieved. Inspect the queries: poor queries (RL can improve) or missing from the corpus (change retriever / corpus).",
+    "evidence_ignored": "Evidence appeared in the results but was not written to memory. A memory-writing failure.",
+    "memory_lost": "The answer was in memory and a later step dropped it. A memory-retention failure, the main target of memory + RL.",
+    "wrong_extraction": "Final memory holds the correct answer but the answer is wrong. Check answer normalization and answer format.",
+    "near_miss": "Partially correct (extra or missing modifier). Mostly annotation granularity; the F1 reward mitigates it.",
+    "yes_no_or_reason": "Yes/no, comparison or reasoning error. Cannot be located by string matching; inspect examples by hand.",
 }
 
 
@@ -96,6 +97,7 @@ def classify_question(traj: dict[str, Any], qi: int) -> str | None:
 
 
 def analyse(trajs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Classifies every wrong answer. Returns (cases, aggregate stats)."""
     cases, n_q = [], 0
     for traj in trajs:
         k = traj["summary"]["k"]
@@ -134,11 +136,13 @@ def analyse(trajs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str
 
 
 def render_report(cases: list[dict[str, Any]], stats: dict[str, Any], title: str, n_examples: int) -> str:
+    """Renders the markdown report: failure breakdown, per-dataset split, and sampled examples."""
     n_wrong, n_q = stats["n_wrong"], stats["n_questions"]
     lines = [f"# Bad case report: {title}", "",
-             f"- 任务数 {stats['n_tasks']}，问题数 {n_q}，答错 {n_wrong}（{100 * n_wrong / max(n_q, 1):.1f}%）",
-             f"- 出现重复搜索的任务：{stats['tasks_with_repeat_search']}；出现格式错误的任务：{stats['tasks_with_format_error']}",
-             "", "## 失败原因分布", "", "| 类别 | 数量 | 占错题比例 | 对应的调优方向 |", "|---|---|---|---|"]
+             f"- Tasks: {stats['n_tasks']}, questions: {n_q}, wrong: {n_wrong} ({100 * n_wrong / max(n_q, 1):.1f}%)",
+             f"- Tasks with repeated searches: {stats['tasks_with_repeat_search']}; "
+             f"tasks with format errors: {stats['tasks_with_format_error']}",
+             "", "## Failure breakdown", "", "| Category | Count | Share of errors | What to adjust |", "|---|---|---|---|"]
     for cat in CATEGORIES:
         c = stats["by_category"].get(cat, 0)
         if c:
@@ -148,11 +152,11 @@ def render_report(cases: list[dict[str, Any]], stats: dict[str, Any], title: str
     for c in cases:
         by_src[c["source"]][c["category"]] += 1
     if len(by_src) > 1:
-        lines += ["", "## 按数据集拆分", ""]
+        lines += ["", "## By dataset", ""]
         for src, cnt in sorted(by_src.items()):
-            lines.append(f"- **{src}**：" + "，".join(f"{k} {v}" for k, v in cnt.most_common()))
+            lines.append(f"- **{src}**: " + ", ".join(f"{k} {v}" for k, v in cnt.most_common()))
 
-    lines += ["", "## 样例（每类抽样，结论需人工核对）"]
+    lines += ["", "## Examples (sampled per category; verify conclusions by hand)"]
     for cat in CATEGORIES:
         items = [c for c in cases if c["category"] == cat][:n_examples]
         if not items:
@@ -160,14 +164,15 @@ def render_report(cases: list[dict[str, Any]], stats: dict[str, Any], title: str
         lines += ["", f"### {cat}"]
         for c in items:
             lines += ["",
-                      f"- **问题**：{c['question']}",
-                      f"  - 标准答案：{c['golden_answers']}；模型答案：`{c['prediction']}`；k={c['k']}，共 {c['n_turns']} 步",
-                      f"  - 搜索序列：{c['queries']}",
-                      f"  - 最后一步的 memory：{c['final_memory'][:400]}"]
+                      f"- **Question**: {c['question']}",
+                      f"  - Gold: {c['golden_answers']}; predicted: `{c['prediction']}`; k={c['k']}, {c['n_turns']} steps",
+                      f"  - Queries: {c['queries']}",
+                      f"  - Final memory: {c['final_memory'][:400]}"]
     return "\n".join(lines) + "\n"
 
 
 def main() -> None:
+    """CLI entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--trajs", nargs="+", required=True)
     ap.add_argument("--report", required=True, help="markdown report path")

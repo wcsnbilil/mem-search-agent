@@ -3,10 +3,10 @@
     python -m memsearch.eval.compare --out-dir outputs/eval --runs base_full sft_full sft_memory grpo_full grpo_memory \
         --report outputs/eval/report.md --plot outputs/eval/scaling.png
 
-三张表：
-  1. 主结果：各数据集单题 EM / F1
-  2. 长程扩展：k = 1/4/8/16 时的 EM 和峰值上下文（创新点的核心证据）
-  3. 过程指标：轮数、搜索次数、格式错误率、重复搜索率
+Three tables:
+  1. Main results: single-question EM / F1 per dataset.
+  2. Long-horizon scaling: EM and peak context at k = 1/4/8/16. The key evidence for the memory mechanism.
+  3. Process metrics: turns, searches, format error rate, repeated-search rate.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any
 
 
 def load(out_dir: str, runs: list[str]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Loads metrics as {run: {"<set>/<file>": metrics}} from <out_dir>/<run>/*/*.metrics.json."""
     data: dict[str, dict[str, dict[str, Any]]] = {}
     for run in runs:
         data[run] = {}
@@ -41,6 +42,7 @@ def _natural(key: str) -> tuple:
 
 
 def build_report(data: dict[str, dict[str, dict[str, Any]]]) -> str:
+    """Renders the three comparison tables as markdown."""
     runs = list(data)
     keys = sorted({k for r in data.values() for k in r}, key=_natural)
     single = [k for k in keys if not k.startswith("scaling/")]
@@ -72,6 +74,7 @@ def build_report(data: dict[str, dict[str, dict[str, Any]]]) -> str:
 
 
 def plot(data: dict[str, dict[str, dict[str, Any]]], path: str) -> None:
+    """Plots EM and peak context against k for every run that has scaling results."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -98,6 +101,7 @@ def plot(data: dict[str, dict[str, dict[str, Any]]], path: str) -> None:
 
 
 def main() -> None:
+    """CLI entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default="outputs/eval")
     ap.add_argument("--runs", nargs="+", required=True)

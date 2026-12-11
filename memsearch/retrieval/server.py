@@ -1,13 +1,14 @@
 """Retrieval HTTP service with dynamic micro-batching.
 
     python -m memsearch.retrieval.server --backend dense --index-path ... --corpus-path ... --port 8000
-    python -m memsearch.retrieval.server --backend bm25 --corpus-path toy   # CPU 测试
+    python -m memsearch.retrieval.server --backend bm25 --corpus-path toy   # CPU testing
 
-为什么要做动态批处理：RL rollout 时几百条轨迹并发，每条每次只发 1 个 query。
-如果来一个编码一个，GPU 上全是 batch=1 的小请求，吞吐很差。
-这里把 10ms 内到达的请求攒成一批，一次编码、一次 FAISS 检索，再把结果分发回去。
+Why micro-batching: during RL rollout, hundreds of trajectories run concurrently and each
+sends one query at a time. Encoding them one by one leaves the GPU running batch-size-1
+requests. Instead, requests that arrive within a short window (10 ms by default) are
+grouped, encoded and searched as one batch, and the results are fanned back out.
 
-接口：POST /retrieve {"queries": ["..."], "topk": 3} -> {"result": [[{"id","title","text","score"}, ...], ...]}
+API: POST /retrieve {"queries": ["..."], "topk": 3} -> {"result": [[{"id","title","text","score"}, ...], ...]}
 """
 
 import argparse
@@ -16,16 +17,19 @@ from typing import Any
 
 
 class MicroBatcher:
+    """Groups concurrent single-query requests into batched retriever calls."""
     def __init__(self, retriever: Any, max_batch: int = 128, max_wait_ms: float = 10.0):
         self.retriever, self.max_batch, self.max_wait = retriever, max_batch, max_wait_ms / 1000.0
         self.queue: asyncio.Queue = asyncio.Queue()
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
+        """Starts the background batching loop. Must be called from a running event loop."""
         if self._task is None:
             self._task = asyncio.create_task(self._loop())
 
     async def submit(self, query: str, topk: int) -> list[dict[str, Any]]:
+        """Enqueues one query and waits for its results."""
         fut = asyncio.get_running_loop().create_future()
         await self.queue.put((query, topk, fut))
         return await fut
@@ -57,6 +61,7 @@ class MicroBatcher:
 
 
 def create_app(retriever: Any, default_topk: int = 3, max_batch: int = 128, max_wait_ms: float = 10.0):
+    """Builds the FastAPI app around a retriever."""
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI
@@ -89,6 +94,7 @@ def create_app(retriever: Any, default_topk: int = 3, max_batch: int = 128, max_
 
 
 def build_retriever(args: argparse.Namespace) -> Any:
+    """Constructs the retriever selected by the CLI flags."""
     if args.backend == "bm25":
         from memsearch.retrieval.retrievers import BM25Retriever
 
@@ -105,6 +111,7 @@ def build_retriever(args: argparse.Namespace) -> Any:
 
 
 def main() -> None:
+    """CLI entry point."""
     import uvicorn
 
     ap = argparse.ArgumentParser()

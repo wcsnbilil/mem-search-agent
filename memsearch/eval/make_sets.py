@@ -2,13 +2,14 @@
 
     python -m memsearch.eval.make_sets --raw data/raw --out data/eval --n-per-dataset 500 --n-scaling 320
 
-产出两类评测集：
-1. 标准单题评测  data/eval/single/{nq,hotpotqa,2wikimultihopqa,musique,bamboogle}.jsonl
-   每个任务 1 个问题，和 Search-R1 等论文的设置可比。
-2. 长程扩展评测  data/eval/scaling/k{1,4,8,16}.jsonl
-   从三个多跳数据集的 dev 里固定抽同一批问题（默认 320 道），分别按每任务 1/4/8/16 题打包。
-   因为四个文件里是【同一批问题】，题目难度完全相同，准确率随 k 的下降只能归因于任务变长，
-   这样 "变长后掉多少" 才是干净的对比。
+Produces two kinds of evaluation sets:
+1. Single-question benchmarks: data/eval/single/{nq,hotpotqa,2wikimultihopqa,musique,bamboogle}.jsonl
+   One question per task, comparable to the setup in Search-R1 and similar papers.
+2. Long-horizon scaling: data/eval/scaling/k{1,4,8,16}.jsonl
+   A fixed set of questions (320 by default) drawn from the dev splits of the three
+   multi-hop datasets, packed 1/4/8/16 per task. All four files contain the SAME
+   questions, so difficulty is held constant and any accuracy drop as k grows is
+   attributable to task length alone.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ SCALING_KS = [1, 4, 8, 16]
 
 
 def main() -> None:
+    """CLI entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", default="data/raw")
     ap.add_argument("--out", default="data/eval")

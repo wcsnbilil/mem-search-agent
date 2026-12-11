@@ -1,6 +1,7 @@
 """Run episodes concurrently against an LLM backend + retriever, writing one JSON line per trajectory.
 
-支持断点续跑：输出文件里已有的 (task_id, sample_idx) 会被跳过。租卡跑到一半断了不用重来。
+Runs are resumable: any (task_id, sample_idx) already present in the output file is
+skipped, so an interrupted job picks up where it left off.
 """
 
 from __future__ import annotations
@@ -17,6 +18,11 @@ from memsearch.llm import ContextOverflow
 
 
 async def run_episode(task: Task, llm: Any, retriever: Any, cfg: HarnessConfig) -> dict[str, Any]:
+    """Runs one episode to completion.
+
+    Returns:
+        The trajectory dict from Episode.to_dict(), with a "summary" entry added.
+    """
     ep = Episode(task, cfg)
     while not ep.done:
         try:
@@ -37,11 +43,13 @@ async def run_episode(task: Task, llm: Any, retriever: Any, cfg: HarnessConfig) 
 
 
 def read_jsonl(path: str) -> list[dict[str, Any]]:
+    """Reads a JSONL file into a list of dicts, skipping blank lines."""
     with open(path, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 
 def write_jsonl(path: str, rows: Iterable[dict[str, Any]]) -> None:
+    """Writes rows to a JSONL file, creating parent directories as needed."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         for r in rows:
@@ -89,6 +97,7 @@ async def run_many(
 
 
 def load_tasks(path: str, limit: int | None = None) -> list[Task]:
+    """Loads tasks from a JSONL file, optionally keeping only the first `limit`."""
     rows = read_jsonl(path)
     if limit:
         rows = rows[:limit]

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 阶段 4：GRPO。用法：bash scripts/31_train_grpo.sh memory|full [额外的 hydra 覆盖参数]
-# 前置：检索服务已启动；【先停掉 03 的 vLLM 服务】，把显存让给 verl（它自己会起 vLLM 做 rollout）。
+# Stage 4: GRPO. Usage: bash scripts/31_train_grpo.sh memory|full [extra hydra overrides]
+# Requires the retrieval service. Stop the vLLM server from script 03 first: verl launches its own vLLM
+# engine for rollouts and needs the GPU memory.
 #
-# 两种模式的序列形状完全不同：
-#   memory  每一步是一条独立样本：prompt ≈ 任务 + memory + 3 段文档（约 2k token），response ≤ 512
-#   full    整条轨迹是一条样本：prompt 只有任务（约 1k），response 包含所有轮的生成 + 工具返回（可到 10k）
+# The two modes produce very different sequence shapes:
+#   memory  Each step is its own sample: prompt = task + memory + 3 passages (~2k tokens), response <= 512.
+#   full    One sample per trajectory: the prompt is just the task (~1k tokens); the response holds every
+#           generated turn plus every tool result (up to ~10k tokens).
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 

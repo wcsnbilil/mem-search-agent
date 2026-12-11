@@ -1,11 +1,14 @@
 """LLM backends used OUTSIDE of verl training (teacher data generation, pass-rate filtering, evaluation).
 
-三种后端：
-  ChatLLM      任意 OpenAI 兼容的 chat 接口（教师模型：云端 API 或自己用 vLLM 起的大模型）。
-               工具说明写进 system prompt，历史里的 tool_call / tool 消息摊平成纯文本。
-  TemplateLLM  本地用学生模型的 tokenizer 渲染 chat template，再调 vLLM 的 /v1/completions。
-               这样评测时的 prompt 和 verl 训练时逐 token 一致（包括 tools 的渲染）。
-  ScriptedLLM  测试用，不联网。
+Three backends share one `generate(messages) -> LLMOutput` interface:
+
+  ChatLLM      Any OpenAI-compatible chat endpoint. Used for teacher models, hosted or
+               self-served. The tool description is appended to the system prompt, and
+               structured tool_call / tool messages are flattened to plain text.
+  TemplateLLM  Renders the prompt locally with the student's chat template, then calls
+               vLLM's /v1/completions. This keeps evaluation prompts token-identical to
+               what verl feeds the model during training, including tool rendering.
+  ScriptedLLM  Offline backend for tests.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from memsearch import prompts
 
 @dataclass
 class LLMOutput:
+    """A single generation result."""
     text: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
@@ -83,6 +87,7 @@ class ContextOverflow(Exception):
 
 
 class ChatLLM(_HTTPBase):
+    """Backend for any OpenAI-compatible /chat/completions endpoint."""
     def __init__(
         self,
         base_url: str,
@@ -99,6 +104,7 @@ class ChatLLM(_HTTPBase):
         self.extra_body = extra_body or {}
 
     async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        """Generates one assistant message for the given conversation."""
         payload = {
             "model": self.model,
             "messages": flatten_tool_messages(messages),
@@ -143,11 +149,13 @@ class TemplateLLM(_HTTPBase):
         self.tokenizer = tokenizer
 
     def render(self, messages: list[dict[str, Any]]) -> str:
+        """Renders the conversation into a prompt string using the student's chat template."""
         return self.tokenizer.apply_chat_template(
             messages, tools=prompts.TOOLS, add_generation_prompt=True, tokenize=False, **self.chat_template_kwargs
         )
 
     async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        """Generates one assistant message via /completions on the locally rendered prompt."""
         payload = {
             "model": self.model,
             "prompt": self.render(messages),
@@ -173,11 +181,13 @@ class ScriptedLLM:
         self.policy = policy
 
     async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        """Generates one assistant message by calling the scripted policy."""
         text = self.policy(messages)
         n_prompt = sum(len(json.dumps(m, ensure_ascii=False).split()) for m in messages)
         return LLMOutput(text=text, prompt_tokens=n_prompt, completion_tokens=len(text.split()))
 
     async def aclose(self) -> None:
+        """No-op; present for interface parity with the HTTP backends."""
         return None
 
 
@@ -201,6 +211,7 @@ def add_llm_args(parser: Any, prefix: str = "") -> None:
 
 
 def build_llm(args: Any, prefix: str = "") -> Any:
+    """Builds an LLM backend from flags registered by add_llm_args()."""
     import os
 
     g = lambda name: getattr(args, (prefix + name).replace("-", "_"))  # noqa: E731

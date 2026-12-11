@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 阶段 3：造 RL 数据。前置：检索服务已启动，且 03 脚本起的是【SFT 后】的模型：
+# Stage 3: build RL data. Requires the retrieval service, and script 03 serving the SFT checkpoint:
 #   bash scripts/03_serve_model.sh $(find checkpoints/sft_memory -type d -name huggingface | sort -V | tail -1)
-# 用法：bash scripts/30_build_rl_data.sh memory|full
-# 只留 SFT 模型 "有时对有时错" 的题：全对或全错的题在 GRPO 里优势恒为 0，白烧算力。
+# Usage: bash scripts/30_build_rl_data.sh memory|full
+# Keeps only questions the SFT model gets right some of the time. Questions that are always right or always
+# wrong have zero advantage under GRPO and only waste compute.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
@@ -23,7 +24,7 @@ python -m memsearch.data.compose --pools "$DATA"/pools/{hotpotqa,2wikimultihopqa
     --k-dist 1:0.2,2:0.4,3:0.2,4:0.2 --n "$N_RL_TASKS" --prefix "rl-$MODE" --out "$DATA/tasks/rl_${MODE}_train.jsonl"
 python -m memsearch.data.build_rl --tasks "$DATA/tasks/rl_${MODE}_train.jsonl" --split train --out-dir "$DATA/rl_$MODE"
 
-# 验证集：dev 里固定抽，k=1/2/4 各一些，训练过程中看曲线用（不参与最终评测）
+# Validation set: a fixed sample from dev at k = 1/2/4, used for training curves only (not the final evaluation).
 python -m memsearch.data.compose --pools "$DATA"/raw/{hotpotqa,2wikimultihopqa,musique}/dev.jsonl --per-pool 300 \
     --k-dist 1:0.34,2:0.33,4:0.33 --n "$N_VAL_TASKS" --max-reuse 1 --seed 7 --prefix rl-val \
     --out "$DATA/tasks/rl_val.jsonl"

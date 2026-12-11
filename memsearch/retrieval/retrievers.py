@@ -26,6 +26,7 @@ class BM25Retriever:
         self.bm25 = BM25Okapi([_tok(p["title"] + " " + p["text"]) for p in self.passages])
 
     def search(self, queries: list[str], topk: int = 3) -> list[list[dict[str, Any]]]:
+        """Returns the top-k passages for each query; passages with a zero score are dropped."""
         out = []
         for q in queries:
             scores = self.bm25.get_scores(_tok(q))
@@ -35,8 +36,12 @@ class BM25Retriever:
 
 
 class E5Encoder:
-    """E5 需要加前缀：查询加 "query: "，文档加 "passage: "；向量做 mean pooling 后 L2 归一化。
-    忘记加前缀是 E5 效果差的最常见原因。"""
+    """E5 text encoder.
+
+    E5 expects a "query: " prefix on queries and a "passage: " prefix on documents.
+    Embeddings are mean-pooled and L2-normalized. A missing prefix is the most common cause
+    of poor E5 retrieval quality.
+    """
 
     def __init__(self, model_path: str = "intfloat/e5-base-v2", device: str | None = None, fp16: bool = True):
         import torch
@@ -50,6 +55,17 @@ class E5Encoder:
             self.model = self.model.half()
 
     def encode(self, texts: list[str], is_query: bool, batch_size: int = 256, max_length: int = 256) -> np.ndarray:
+        """Encodes texts into L2-normalized embeddings.
+
+        Args:
+            texts: Texts to encode, without the E5 prefix.
+            is_query: True for queries, False for passages; selects the prefix.
+            batch_size: Encoding batch size.
+            max_length: Token truncation length.
+
+        Returns:
+            A float32 array of shape (len(texts), dim).
+        """
         torch = self.torch
         prefix = "query: " if is_query else "passage: "
         chunks = []
@@ -67,6 +83,7 @@ class E5Encoder:
 
 
 class DenseRetriever:
+    """Dense retriever: E5 query encoder plus a FAISS inner-product index."""
     def __init__(
         self,
         index_path: str,
@@ -92,6 +109,7 @@ class DenseRetriever:
         self.encoder = E5Encoder(model_path, device=device)
 
     def search(self, queries: list[str], topk: int = 3) -> list[list[dict[str, Any]]]:
+        """Returns the top-k passages for each query."""
         emb = self.encoder.encode(queries, is_query=True)
         scores, ids = self.index.search(emb, topk)
         return [

@@ -1,15 +1,18 @@
 """Prompts, tool schema and context rendering.
 
-这是 harness 里最核心的 "协议" 文件：模型每一步该输出什么、能看到什么，都在这里定义。
-verl 训练（agent loop）、教师造数据、评测三处都 import 这里的函数，保证训练和推理看到的文本完全一致。
+This module is the protocol of the harness: it defines what the model emits and what it
+sees at every step. Training (verl agent loops), teacher data generation and evaluation
+all import from here, so the text seen in training and at inference is identical.
 
-每一步模型输出两段：
-    <memory> ... </memory>        工作记忆（已查到什么、还缺什么）
-    <tool_call> {...} </tool_call>  或  <answer> 1. ... </answer>
+Every step, the model emits two blocks:
+    <memory> ... </memory>          Working memory: what is known, what is still missing.
+    <tool_call> {...} </tool_call>  or  <answer> 1. ... </answer>
 
-两种上下文模式（消融实验只改这一个变量）：
-    full    标准多轮对话，历史全部保留（基线，上下文随步数线性增长）
-    memory  每步只保留 "任务 + 上一步的 memory + 上一步的检索结果"（MEM1 式，上下文近似常数）
+Two context modes. This is the single variable the ablation changes:
+    full    Standard multi-turn conversation with the whole history kept. Baseline;
+            context grows linearly with the number of steps.
+    memory  Each step keeps only the task, the previous memory and the previous search
+            result (MEM1-style). Context stays roughly constant.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any
 
 SEARCH_TOOL_NAME = "search"
 
-# OpenAI function-calling schema. Qwen 的 chat template 会把它渲染进 system prompt（hermes 格式）。
+# OpenAI function-calling schema. Qwen's chat template renders it into the system prompt (hermes format).
 SEARCH_TOOL_SCHEMA: dict[str, Any] = {
     "type": "function",
     "function": {
@@ -70,6 +73,7 @@ _MEMORY_NOTE = """
 
 
 def system_prompt(mode: str) -> str:
+    """Returns the system prompt for the given context mode ("full" or "memory")."""
     assert mode in ("full", "memory"), mode
     return _COMMON_RULES + (_MEMORY_NOTE if mode == "memory" else _FULL_NOTE)
 
@@ -88,6 +92,7 @@ def tools_as_text() -> str:
 
 
 def task_text(questions: list[str]) -> str:
+    """Renders the numbered question list that opens the user message."""
     k = len(questions)
     head = "Answer the following question." if k == 1 else f"Answer all of the following {k} questions."
     return head + "\n" + "\n".join(f"{i + 1}. {q.strip()}" for i, q in enumerate(questions))
@@ -110,8 +115,9 @@ def format_docs(docs: list[dict[str, Any]], max_doc_chars: int = 600) -> str:
 def budget_hint(steps_used: int, max_turns: int) -> str:
     """Tell the model how much budget is left.
 
-    记忆模式下历史被丢弃，模型自己数不出已经走了几步，所以必须由 harness 告诉它。
-    full 模式也加同样的提示，保证两种模式唯一的差别是上下文管理。
+    In memory mode the history is dropped, so the model cannot count its own steps and the
+    harness has to tell it. Full mode gets the same hint so that context management stays
+    the only difference between the two modes.
     """
     left = max_turns - steps_used
     if left <= 1:
@@ -120,6 +126,7 @@ def budget_hint(steps_used: int, max_turns: int) -> str:
 
 
 def tool_response_text(docs: list[dict[str, Any]], steps_used: int, max_turns: int, max_doc_chars: int = 600) -> str:
+    """Renders a tool response: retrieved passages followed by the step-budget hint."""
     return format_docs(docs, max_doc_chars) + "\n" + budget_hint(steps_used, max_turns)
 
 

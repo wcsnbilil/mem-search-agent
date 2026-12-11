@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 用 vLLM 把一个模型起成 OpenAI 兼容服务，供通过率过滤 / 评测使用（训练时不需要，verl 自己管推理引擎）。
-#   bash scripts/03_serve_model.sh                         # 基座模型
-#   bash scripts/03_serve_model.sh /path/to/huggingface    # SFT / GRPO 导出的 checkpoint
-# 服务名固定为 "student"，后续脚本都用这个名字。
+# Serve a model with vLLM behind an OpenAI-compatible API, for pass-rate filtering and evaluation.
+# Not needed during training: verl manages its own inference engine.
+#   bash scripts/03_serve_model.sh                         # base model
+#   bash scripts/03_serve_model.sh /path/to/huggingface    # checkpoint exported by SFT / GRPO
+# The served model name is always "student"; later scripts rely on it.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 

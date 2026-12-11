@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 汇总对比表 + 每个 run 的 bad case 报告。用法：bash scripts/41_report.sh base_full sft_full sft_memory grpo_full grpo_memory
+# Build the comparison tables and a bad-case report per run.
+# Usage: bash scripts/41_report.sh base_full sft_full sft_memory grpo_full grpo_memory
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 

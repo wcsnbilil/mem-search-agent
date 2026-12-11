@@ -1,21 +1,21 @@
-# 自定义 agent loop 注册表：actor_rollout_ref.rollout.agent.agent_loop_config_path 指向这个文件。
-# name 要和数据集里的 agent_name 字段一致（见 memsearch/data/build_rl.py）。
+# Custom agent loop registry. Point actor_rollout_ref.rollout.agent.agent_loop_config_path at this file.
+# `name` must match the `agent_name` field in the dataset (see memsearch/data/build_rl.py).
 
-# 基线：完整上下文
+# Baseline: full context.
 - name: search_agent
   _target_: memsearch.verl_ext.agent_loops.SearchAgentLoop
-  # 每一步最多生成多少 token（memory + 一个动作，512 足够）
+  # Max tokens generated per step (memory plus one action; 512 is enough).
   turn_max_tokens: 512
   reward:
     answer_metric: f1      # f1 | em | mix
     format_weight: 0.2
-    repeat_penalty: 0.0    # bad case 分析后若重复搜索多，可调到 0.1
+    repeat_penalty: 0.0    # raise to ~0.1 if bad-case analysis shows many repeated searches
   harness:
     max_doc_chars: 600
     turns_per_question: 3
     extra_turns: 2
 
-# 创新点：MEM1 式记忆压缩
+# Memory mode: MEM1-style context compression.
 - name: mem_search_agent
   _target_: memsearch.verl_ext.agent_loops.MemorySearchAgentLoop
   turn_max_tokens: 512

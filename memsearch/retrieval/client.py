@@ -1,6 +1,7 @@
 """Async client of the retrieval service, with retries and a small LRU cache.
 
-缓存的意义：GRPO 里同一道题要采样 n 条轨迹，第一步的 query 高度重复，缓存能省掉大量请求。
+Why cache: GRPO samples n rollouts per task and their first-step queries overlap heavily,
+so a cache removes a large share of requests.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import httpx
 
 
 class RetrieverClient:
+    """Async HTTP client for the retrieval service."""
     def __init__(self, url: str, timeout: float = 60.0, max_retries: int = 5, cache_size: int = 50000):
         self.url = url.rstrip("/")
         if not self.url.endswith("/retrieve"):
@@ -24,6 +26,7 @@ class RetrieverClient:
         self._client: httpx.AsyncClient | None = None
 
     async def search(self, queries: list[str], topk: int = 3) -> list[list[dict[str, Any]]]:
+        """Returns the top-k passages for each query, serving repeats from the cache."""
         missing = [q for q in dict.fromkeys(queries) if (q, topk) not in self.cache]
         if missing:
             for q, docs in zip(missing, await self._request(missing, topk)):
@@ -47,6 +50,7 @@ class RetrieverClient:
         raise RuntimeError(f"retrieval request failed after {self.max_retries} retries: {last}")
 
     async def aclose(self) -> None:
+        """Closes the underlying HTTP client."""
         if self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -59,9 +63,11 @@ class LocalRetriever:
         self.retriever = retriever
 
     async def search(self, queries: list[str], topk: int = 3) -> list[list[dict[str, Any]]]:
+        """Returns the top-k passages for each query."""
         return self.retriever.search(queries, topk)
 
     async def aclose(self) -> None:
+        """No-op; present for interface parity with RetrieverClient."""
         return None
 
 

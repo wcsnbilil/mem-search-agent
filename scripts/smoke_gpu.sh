@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# 租到卡后的第一件事：花 10~20 分钟、几块钱，确认 verl + vLLM + 本项目的 agent loop 在真模型上能跑通。
-# 不需要维基语料和检索服务（用内置玩具语料），不需要 SFT（直接用基座模型），只跑 2 个训练步。
-#   bash scripts/smoke_gpu.sh memory     # 再跑一次 full
-# 看什么：
-#   1. 没有报错地跑完 2 步，日志里出现 val-aux / critic/score 之类的指标
-#   2. 日志里的 format_error_rate：基座模型没学过格式，偏高是正常的；但如果是 1.0，说明提示词或解析有问题
-#   3. tokenization sanity check 没有报错（full 模式会检查 chat template 的拼接一致性）
+# First thing to run on a GPU machine: a 10-20 minute check that verl + vLLM + this project's agent loops work
+# end to end with a real model.
+# Needs no Wikipedia corpus or retrieval service (built-in toy corpus), no SFT (base model), and runs 2 training steps.
+#   bash scripts/smoke_gpu.sh memory     # then again with: full
+# What to check:
+#   1. Both steps and validation finish without errors, and metrics appear in the log.
+#   2. format_error_rate in the log. The base model has not learned the format, so a high value is expected;
+#      exactly 1.0 points to a prompt or parsing bug.
+#   3. The tokenization sanity check passes (full mode verifies chat-template token merging at startup).
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 

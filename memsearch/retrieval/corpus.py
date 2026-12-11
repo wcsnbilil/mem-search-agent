@@ -1,7 +1,8 @@
 """Corpus access by line number without loading the whole file into RAM.
 
-wiki-18 语料约 2100 万段、解压后 14GB。全部读进内存太浪费，
-这里只存每一行的字节偏移（一个 int64 数组，约 170MB），用到哪段读哪段。
+The wiki-18 corpus has about 21M passages and is 14GB uncompressed. Rather than load it
+all, this keeps only the byte offset of each line (one int64 array, about 170MB) and
+reads passages on demand.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ def parse_passage(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def iter_corpus(path: str) -> Iterator[dict[str, Any]]:
+    """Yields every passage in a JSONL corpus, normalized by parse_passage()."""
     with open(path, encoding="utf-8") as f:
         for line in f:
             if line.strip():
@@ -29,6 +31,7 @@ def iter_corpus(path: str) -> Iterator[dict[str, Any]]:
 
 
 class Corpus:
+    """Random access to a JSONL corpus by line index, backed by a cached offset table."""
     def __init__(self, path: str):
         self.path = path
         off_path = path + ".offsets.npy"
@@ -52,5 +55,6 @@ class Corpus:
         return len(self.offsets)
 
     def get(self, idx: int) -> dict[str, Any]:
+        """Returns the passage at the given line index."""
         self._f.seek(int(self.offsets[idx]))
         return parse_passage(json.loads(self._f.readline()))

@@ -1,10 +1,13 @@
 """A tiny fictional world for CPU-only smoke tests: corpus, 2-hop questions and a scripted "model".
 
-没有 GPU 也没法下 2100 万段维基时，用这个玩具世界把整条流水线（检索 → 造数据 → 过滤 → SFT/RL 数据 → 评测
-→ bad case 分析）端到端跑通。实体全是虚构的，所以不存在 "模型本来就知道答案" 的干扰。
+Lets the whole pipeline (retrieval, data generation, filtering, SFT/RL data, evaluation,
+bad-case analysis) run end to end without a GPU or the 21M-passage Wikipedia dump. All
+entities are fictional, so no model can know the answers in advance.
 
-ToyPolicy 是一个带噪声的规则策略，用来冒充 LLM：它知道正确的搜索计划，但会按概率答错、漏写 <memory>、
-重复搜索，这样下游的过滤和 bad case 分类才有东西可分。
+ToyPolicy is a noisy rule-based policy that stands in for an LLM. It knows the correct
+search plan but, with configurable probability, answers wrongly, omits <memory>, or
+repeats a search, which gives the downstream filters and bad-case classifier something
+to separate.
 """
 
 from __future__ import annotations
@@ -73,6 +76,7 @@ class ToyPolicy:
         self.p_wrong, self.p_malformed, self.p_repeat = p_wrong, p_malformed, p_repeat
 
     def __call__(self, messages: list[dict[str, Any]]) -> str:
+        """Returns the assistant text for the next step given the conversation so far."""
         user = messages[1]["content"]
         task_part = user.split("\n\n---\n")[0]
         questions = [m.group(2).strip() for m in _NUM_Q.finditer(task_part)]

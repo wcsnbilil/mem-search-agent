@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# 下载问答数据、维基语料 + E5 索引、模型。磁盘至少留 150GB。
+# Download QA data, the Wikipedia corpus and E5 index, and the models. Needs at least 150GB of free disk.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
 python -m memsearch.data.download qa --out "$DATA/raw"
 python -m memsearch.data.download wiki --out "$WIKI_DIR"
 
-# 现成的 Flat 索引约 64GB，暴力检索要放 GPU。转成 IVF-SQ8（约 16GB）后 CPU 就能毫秒级检索，
-# 训练时 GPU 全留给模型。转换是纯 CPU 操作，约 30~60 分钟，需要 ≥32GB 内存。
+# The prebuilt Flat index is about 64GB and exact search over it needs a GPU. Converted to IVF-SQ8 (about 16GB)
+# it searches in milliseconds on CPU, leaving the GPU to the model during training.
+# The conversion is CPU-only and needs at least 32GB of RAM.
 if [ ! -f "$WIKI_DIR/e5_ivf_sq8.index" ]; then
     python -m memsearch.retrieval.build_index convert \
         --src "$WIKI_DIR/e5_Flat.index" --out "$WIKI_DIR/e5_ivf_sq8.index" --factory "IVF16384,SQ8"

@@ -1,15 +1,17 @@
 """Build or convert a FAISS index.
 
-1) 从语料从头编码（自己的语料，或想体验一遍建库流程时用；wiki-18 全量在一张 4090 上约 3~4 小时）：
+1) Encode a corpus from scratch. Use this for your own corpus; all of wiki-18 takes a few
+   hours on a single consumer GPU:
     python -m memsearch.retrieval.build_index encode --corpus-path wiki-18.jsonl --out e5_ivf.index \
         --factory "IVF16384,SQ8"
 
-2) 把 Search-R1 作者放出来的现成 Flat 索引转成省内存的 IVF-SQ8（不用重新编码，纯 CPU）：
+2) Convert the prebuilt Flat index released with Search-R1 into IVF-SQ8. No re-encoding, CPU only:
     python -m memsearch.retrieval.build_index convert --src e5_Flat.index --out e5_ivf_sq8.index
 
-为什么要转：Flat 索引 = 2100 万 x 768 维 float32 ≈ 64GB，检索是暴力内积，必须放 GPU 才够快。
-IVF16384,SQ8 把向量量化成 1 字节/维（约 16GB），只扫最近的 nprobe 个桶，CPU 上就能毫秒级检索，
-代价是召回率略降（nprobe=64 时一般损失 1~2 个点）。租卡时内存和显存都是钱，这是一个典型的工程取舍。
+Why convert: the Flat index is 21M x 768 float32, about 64GB, and exact inner-product
+search over it is only fast enough on GPU. IVF16384,SQ8 quantizes vectors to one byte per
+dimension (about 16GB) and scans only the nearest `nprobe` lists, giving millisecond
+search on CPU at a small recall cost. This frees the GPU for training.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ def _new_index(factory: str, dim: int):
 
 
 def encode(args: argparse.Namespace) -> None:
+    """Encodes a corpus with E5 and writes a FAISS index."""
     import faiss
 
     from memsearch.retrieval.corpus import iter_corpus
@@ -50,6 +53,7 @@ def encode(args: argparse.Namespace) -> None:
 
 
 def convert(args: argparse.Namespace) -> None:
+    """Converts an existing FAISS index to another index type without re-encoding."""
     import faiss
 
     src = faiss.read_index(args.src, faiss.IO_FLAG_MMAP)
@@ -70,6 +74,7 @@ def convert(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    """CLI entry point."""
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("encode")

@@ -1,7 +1,8 @@
 """Parse one assistant step into (memory, action).
 
-和 verl 的 HermesToolParser 保持同一语义：只要解析出合法的 tool_call 就执行搜索；
-否则这一步就是终止步（有 <answer> 算作答，没有就算格式错误导致的空答）。
+Semantics mirror verl's HermesToolParser: if a valid tool call is present, the step is a
+search. Otherwise the step is terminal: an <answer> block counts as answering, and
+anything else is a format error that yields empty answers.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ _TOOL_CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 _ANSWER = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
 _SPECIAL = re.compile(r"<\|im_end\|>|<\|endoftext\|>|<\|im_start\|>")
 
-# format error codes (bad-case 分析和格式奖励都用这套编码)
+# Format error codes. Shared by the format reward and by bad-case analysis.
 E_NO_MEMORY = "no_memory"
 E_EMPTY_MEMORY = "empty_memory"
 E_BAD_TOOL_JSON = "bad_tool_json"
@@ -31,6 +32,15 @@ E_TRUNCATED = "truncated"
 
 @dataclass
 class ParsedStep:
+    """Structured view of one assistant step.
+
+    Attributes:
+        memory: Contents of the <memory> block, or "" if absent.
+        action: "search", "answer", or "none".
+        query: The search query when action is "search".
+        answer_block: Raw contents of <answer> when action is "answer".
+        errors: Format error codes found in this step; empty when well-formed.
+    """
     memory: str = ""
     action: str = "none"  # "search" | "answer" | "none"
     query: str | None = None
@@ -39,13 +49,21 @@ class ParsedStep:
 
     @property
     def format_ok(self) -> bool:
+        """Whether the step has no format errors."""
         return not self.errors
 
     def to_dict(self) -> dict:
+        """Returns a JSON-serializable dict."""
         return asdict(self)
 
 
 def parse_step(text: str) -> ParsedStep:
+    """Parses the raw text of one assistant step.
+
+    A valid search tool call takes precedence over an <answer> block, matching the
+    behavior of verl's tool agent loop. Parsing never raises; problems are reported
+    through `errors`.
+    """
     text = _SPECIAL.sub("", text or "")
     text = _THINK.sub("", text)  # tolerate thinking models; reasoning is not part of the protocol
     step = ParsedStep()

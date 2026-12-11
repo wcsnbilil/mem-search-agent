@@ -8,6 +8,7 @@ from memsearch.episode import HarnessConfig
 
 
 def add_harness_args(ap: argparse.ArgumentParser, default_mode: str = "memory") -> None:
+    """Registers the harness flags shared by every script that runs episodes."""
     ap.add_argument("--mode", choices=["memory", "full"], default=default_mode)
     ap.add_argument("--retriever-url", default="http://127.0.0.1:8000", help='retrieval service URL, or "toy"')
     ap.add_argument("--topk", type=int, default=3)
@@ -21,6 +22,7 @@ def add_harness_args(ap: argparse.ArgumentParser, default_mode: str = "memory") 
 
 
 def harness_config(args: argparse.Namespace) -> HarnessConfig:
+    """Builds a HarnessConfig from flags registered by add_harness_args()."""
     return HarnessConfig(
         mode=args.mode,
         topk=args.topk,

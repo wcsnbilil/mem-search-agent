@@ -1,14 +1,16 @@
 """Text-level episode state machine: the harness core.
 
-一个 Episode = 一个任务（k 个问题）的完整交互过程。它只做三件事：
-  1. messages()            给出模型这一步该看到的上下文（full / memory 两种模式的差别只在这里）
-  2. observe(raw_output)   解析模型输出，决定继续搜索还是结束
-  3. add_search_result()   把检索结果写回状态
+An Episode is the full interaction for one task (k questions). It has three jobs:
+  1. messages()           Builds the context the model sees at this step. This is the
+                          only place where the "full" and "memory" modes differ.
+  2. observe(raw_output)  Parses the model output and decides whether to continue.
+  3. add_search_result()  Writes retrieval results back into the state.
 
-它不关心 token、不关心模型怎么被调用，所以同一份逻辑可以被三处复用：
-  - verl 的 agent loop（训练时的 rollout）
-  - 教师模型造 SFT 轨迹 / 基座模型通过率过滤
-  - 离线评测
+It knows nothing about tokens or about how the model is invoked, so the same logic is
+reused by:
+  - the verl agent loops (training rollouts),
+  - teacher trajectory generation and pass-rate filtering,
+  - offline evaluation.
 """
 
 from __future__ import annotations
@@ -26,6 +28,15 @@ _TOOL_CALL = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
 
 @dataclass
 class Task:
+    """A unit of work: k questions answered in a single episode.
+
+    Attributes:
+        id: Unique task id.
+        questions: The k question strings, in the order they are presented.
+        golden_answers: For each question, the list of accepted answer aliases.
+        sources: For each question, the dataset it came from. May be empty.
+        meta: Free-form metadata (for example the ids of the source questions).
+    """
     id: str
     questions: list[str]
     golden_answers: list[list[str]]
@@ -34,13 +45,16 @@ class Task:
 
     @property
     def k(self) -> int:
+        """Number of questions in the task."""
         return len(self.questions)
 
     def to_dict(self) -> dict[str, Any]:
+        """Returns a JSON-serializable dict."""
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Task":
+        """Builds a Task from a dict produced by to_dict() or by the compose step."""
         return cls(
             id=str(d["id"]),
             questions=list(d["questions"]),
@@ -52,18 +66,32 @@ class Task:
 
 @dataclass
 class HarnessConfig:
+    """Harness settings that define what an episode looks like.
+
+    Attributes:
+        mode: Context mode, "memory" or "full".
+        topk: Passages returned per search.
+        max_doc_chars: Per-passage character cap when rendering search results.
+        turns_per_question: Step budget granted per question.
+        extra_turns: Step budget granted on top of the per-question budget.
+        max_turns_cap: Upper bound on the computed step budget.
+        max_turns: Explicit step budget; overrides the computed one when set.
+        max_context_tokens: Prompt-token limit above which an episode is ended as overflowed.
+    """
     mode: str = "memory"  # "memory" | "full"
     topk: int = 3
     max_doc_chars: int = 600
-    # 步数预算随问题数线性增长：多跳题平均 2~3 次搜索
+    # The step budget scales linearly with k: a multi-hop question takes 2-3 searches on average.
     turns_per_question: int = 3
     extra_turns: int = 2
     max_turns_cap: int = 64
     max_turns: int | None = None  # explicit override (e.g. from dataset extra_info)
-    # full 模式下上下文超过这个 token 数就判定为溢出并终止（评测时用，模拟真实的上下文窗口限制）
+    # In full mode, an episode is terminated as overflowed once the prompt exceeds this many
+    # tokens. Used in evaluation to model a real context-window limit.
     max_context_tokens: int | None = None
 
     def turns_for(self, k: int) -> int:
+        """Returns the step budget for a task with k questions."""
         if self.max_turns:
             return int(self.max_turns)
         return min(self.turns_per_question * k + self.extra_turns, self.max_turns_cap)
@@ -71,6 +99,7 @@ class HarnessConfig:
 
 @dataclass
 class Turn:
+    """One assistant step and, if it was a search, the retrieval result that followed."""
     step: int
     raw: str
     memory: str
@@ -85,6 +114,17 @@ class Turn:
 
 
 class Episode:
+    """State machine for one task.
+
+    Typical use::
+
+        ep = Episode(task, cfg)
+        while not ep.done:
+            out = await llm.generate(ep.messages())
+            ep.observe(out.text)
+            if ep.pending_query is not None:
+                ep.add_search_result(await search(ep.pending_query))
+    """
     def __init__(self, task: Task, cfg: HarnessConfig):
         assert cfg.mode in ("full", "memory")
         self.task = task
@@ -96,6 +136,11 @@ class Episode:
 
     # ------------------------------------------------------------------ context
     def messages(self) -> list[dict[str, Any]]:
+        """Returns the chat messages the model should see at the current step.
+
+        In memory mode this is always [system, user], with the previous memory and search
+        result appended to the user message. In full mode it is the whole conversation.
+        """
         sys_msg = {"role": "system", "content": prompts.system_prompt(self.cfg.mode)}
         task = prompts.task_text(self.task.questions)
         if self.cfg.mode == "memory":
@@ -109,7 +154,8 @@ class Episode:
             if t.action != "search":
                 msgs.append({"role": "assistant", "content": t.raw})
                 continue
-            # 与 verl ToolAgentLoop 一致：content 去掉 tool_call 文本，tool_calls 用结构化字段
+            # Match verl's ToolAgentLoop: strip the tool-call text from `content` and carry
+            # the call in the structured `tool_calls` field.
             msgs.append(
                 {
                     "role": "assistant",
@@ -128,15 +174,28 @@ class Episode:
     # ------------------------------------------------------------------ transitions
     @property
     def done(self) -> bool:
+        """Whether the episode has ended."""
         return self.stop_reason is not None
 
     @property
     def pending_query(self) -> str | None:
+        """The query awaiting execution, or None if the last step was not a search."""
         return self.turns[-1].query if self._pending_search else None
 
     def observe(
         self, raw: str, prompt_tokens: int | None = None, completion_tokens: int | None = None
     ) -> ParsedStep:
+        """Records one assistant step and advances the state.
+
+        Args:
+            raw: Raw text generated by the model for this step.
+            prompt_tokens: Size of the prompt for this step, if known.
+            completion_tokens: Number of generated tokens, if known.
+
+        Returns:
+            The parsed step. If it is a search and budget remains, `pending_query` is set
+            and the caller must follow up with add_search_result().
+        """
         assert not self.done and not self._pending_search
         p = parse_step(raw)
         self.turns.append(
@@ -164,6 +223,14 @@ class Episode:
         return p
 
     def add_search_result(self, docs: list[dict[str, Any]]) -> str:
+        """Attaches retrieval results to the pending search step.
+
+        Args:
+            docs: Retrieved passages, each a dict with "title" and "text".
+
+        Returns:
+            The rendered tool-response text, including the step-budget hint.
+        """
         assert self._pending_search
         turn = self.turns[-1]
         turn.docs = docs
@@ -172,15 +239,18 @@ class Episode:
         return turn.result_text
 
     def mark_overflow(self) -> None:
+        """Ends the episode because the context exceeded the model's limit."""
         self.stop_reason = "context_overflow"
         self._pending_search = False
 
     # ------------------------------------------------------------------ results
     def final_answers(self) -> list[str]:
+        """Returns exactly k answers parsed from the final step; missing ones are empty strings."""
         block = self.turns[-1].answer_block if self.turns and self.turns[-1].action == "answer" else None
         return parse_answers(block, self.task.k)
 
     def to_dict(self) -> dict[str, Any]:
+        """Returns the full trajectory as a JSON-serializable dict."""
         return {
             "task": self.task.to_dict(),
             "mode": self.cfg.mode,
@@ -235,8 +305,9 @@ def trajectory_from_raw_turns(
 ) -> dict[str, Any]:
     """Rebuild a trajectory dict after the fact from raw assistant texts + executed searches.
 
-    用在 verl 的 full 模式：那里对话由 ToolAgentLoop 自己推进，我们只在结束后把每一步的原始输出
-    和搜索日志对齐，复用同一套 summarize / reward。
+    Used for verl's full mode, where ToolAgentLoop drives the conversation itself. Once the
+    rollout finishes, each step's raw output is aligned with the search log so the same
+    summarize() and reward code applies.
     """
     turns: list[dict[str, Any]] = []
     log = list(search_log)

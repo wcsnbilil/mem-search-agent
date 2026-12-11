@@ -1,19 +1,24 @@
 """verl agent loops for the search agent.
 
-SearchAgentLoop        (agent_name: search_agent)      基线，full 模式。直接复用 verl 的 ToolAgentLoop：
-                       整条轨迹是一个不断变长的 token 序列，工具返回的 token 用 response_mask=0 屏蔽掉。
-MemorySearchAgentLoop  (agent_name: mem_search_agent)  创新点，memory 模式。每一步重新构造上下文
-                       （任务 + 上一步 memory + 上一步检索结果），所以一条轨迹不再是一个连续序列，
-                       而是 T 个互相独立的 (prompt, response) 片段。
+SearchAgentLoop (agent_name: search_agent)
+    Full-context baseline. Reuses verl's ToolAgentLoop as is: the trajectory is one growing
+    token sequence, and tool-response tokens are excluded from the loss via response_mask=0.
 
-memory 模式怎么接进 GRPO：
-    run() 返回 list[AgentLoopOutput]，每一步一个。verl 的 v1 trainer 会把同一条轨迹的所有片段
-    用最后一个片段的奖励算出同一个优势值（compute_advantage_for_multi_trajectories），
-    也就是 "整条轨迹的最终得分" 回传给每一步写 memory、发 query 的决策。
-    这正是 "用 RL 教模型该记什么" 的实现：记漏了关键信息 → 最后答错 → 这一步的 memory 拿到负优势。
+MemorySearchAgentLoop (agent_name: mem_search_agent)
+    Memory mode. The context is rebuilt at every step from the task, the previous memory and
+    the previous search result, so a trajectory is no longer one contiguous sequence but T
+    independent (prompt, response) segments.
 
-两个 loop 的奖励都在 loop 内部算好（output.reward_score），不走 verl 的 reward loop：
-因为奖励需要文本级的轨迹信息（每步格式是否合法、是否重复搜索），在这里最容易拿到。
+How memory mode plugs into GRPO:
+    run() returns a list[AgentLoopOutput], one per step. verl's v1 trainer computes a single
+    advantage from the final segment's reward and broadcasts it to every segment of the
+    trajectory (compute_advantage_for_multi_trajectories). The final score of the whole
+    trajectory is thus credited to each step's memory and query decision: drop a key fact,
+    answer wrongly at the end, and the step that dropped it gets a negative advantage.
+
+Both loops compute the reward themselves (output.reward_score) and bypass verl's reward
+loop, because the reward needs text-level trajectory information (per-step format
+validity, repeated searches) that is readily available here.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from memsearch.reward import RewardConfig, compute_reward
 
 
 def task_from_kwargs(kwargs: dict[str, Any]) -> Task:
+    """Builds a Task from the dataset fields verl passes to an agent loop."""
     info = kwargs.get("extra_info") or {}
     return Task(
         id=str(info.get("task_id", info.get("index", ""))),
@@ -65,6 +71,7 @@ class SearchAgentLoop(ToolAgentLoop):
         self._max_turns = 0
 
     async def run(self, sampling_params: dict[str, Any], **kwargs) -> AgentLoopOutput:
+        """Runs one rollout and attaches the reward to the output."""
         task = task_from_kwargs(kwargs)
         cfg = _harness_cfg("full", self.harness, kwargs.get("extra_info") or {})
         self._max_turns = cfg.turns_for(task.k)
@@ -112,6 +119,7 @@ class MemorySearchAgentLoop(ToolAgentLoop):
         self.turn_max_tokens = int(turn_max_tokens)
 
     async def run(self, sampling_params: dict[str, Any], **kwargs) -> list[AgentLoopOutput]:
+        """Runs one rollout and returns one output per step; the last one carries the reward."""
         task = task_from_kwargs(kwargs)
         cfg = _harness_cfg("memory", self.harness, kwargs.get("extra_info") or {})
         ep = Episode(task, cfg)

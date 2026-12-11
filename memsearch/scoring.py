@@ -1,7 +1,7 @@
 """Answer normalization and EM / F1 scoring (SQuAD-style), shared by reward and evaluation.
 
-为什么单独放一个文件：训练时的奖励和评测时的指标必须用同一套归一化逻辑，
-否则会出现 "训练奖励涨了但评测 EM 不涨" 的假象。
+This lives in its own module because the training reward and the evaluation metrics must
+share one normalization. Otherwise reward can rise while evaluation EM stays flat.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ def normalize_answer(s: str) -> str:
 
 
 def exact_match(pred: str, golds: list[str]) -> float:
+    """Returns 1.0 if the normalized prediction equals any normalized gold answer, else 0.0."""
     p = normalize_answer(pred)
     return float(bool(p) and any(p == normalize_answer(g) for g in golds))
 
@@ -38,7 +39,8 @@ def _f1_single(pred: str, gold: str) -> float:
     p, g = normalize_answer(pred), normalize_answer(gold)
     if not p or not g:
         return 0.0
-    # yes/no 类答案不给部分分，避免 "no" 蹭到长答案里的 token
+    # No partial credit for yes/no answers; otherwise a bare "no" could match a token inside
+    # a longer gold answer.
     if (p in {"yes", "no"} or g in {"yes", "no"}) and p != g:
         return 0.0
     pt, gt = p.split(), g.split()
@@ -50,10 +52,12 @@ def _f1_single(pred: str, gold: str) -> float:
 
 
 def f1_score(pred: str, golds: list[str]) -> float:
+    """Returns the best token-level F1 between the prediction and any gold answer."""
     return max((_f1_single(pred, g) for g in golds), default=0.0)
 
 
 def score_question(pred: str, golds: list[str]) -> dict[str, float]:
+    """Returns the EM, F1 and cover-EM of one prediction."""
     return {"em": exact_match(pred, golds), "f1": f1_score(pred, golds), "cem": cover_match(pred, golds)}
 
 

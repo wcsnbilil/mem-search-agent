@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 阶段 2：SFT 冷启动。用法：bash scripts/20_train_sft.sh memory|full
-# 目的不是把分数刷高，而是让模型稳定输出 <memory> + <tool_call>/<answer> 的格式，并学到基本的多跳搜索套路，
-# 这样 RL 一开始就有非零奖励可学。
+# Stage 2: SFT cold start. Usage: bash scripts/20_train_sft.sh memory|full
+# The goal is not a high score. It is a model that reliably emits <memory> + <tool_call>/<answer> and has learned
+# basic multi-hop search behavior, so that RL starts with non-zero reward.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
 MODE=${1:?usage: 20_train_sft.sh memory|full}
 SAVE=$CKPT/sft_$MODE
-# full 模式一条样本是整段多轮对话，序列长得多
+# In full mode one sample is an entire multi-turn conversation, so sequences are much longer.
 if [ "$MODE" = memory ]; then MAX_LEN=${MAX_LEN:-4096}; else MAX_LEN=${MAX_LEN:-12288}; fi
 
 EXTRA=()
