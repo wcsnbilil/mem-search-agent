@@ -148,9 +148,20 @@ class ClaudeLLM:
         self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=max_retries, timeout=timeout)
         self.model, self.max_tokens, self.effort = model, max_tokens, effort
         self.n_requests = self.input_tokens = self.output_tokens = 0
+        # Optional spending cap for this process: once reached, generate() returns an empty reply without calling the API.
+        self.max_usd = float(os.environ.get("CLAUDE_MAX_USD", "0") or 0)
+
+    def spent_usd(self) -> float:
+        """Estimated spend so far, from the list prices per million tokens."""
+        price_in, price_out = self.PRICES.get(self.model, (0.0, 0.0))
+        return self.input_tokens / 1e6 * price_in + self.output_tokens / 1e6 * price_out
+
+    PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0)}
 
     async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
         """Generates one assistant message; the first system message becomes the top-level system prompt."""
+        if self.max_usd and self.spent_usd() >= self.max_usd:
+            return LLMOutput(text="", prompt_tokens=0, completion_tokens=0, finish_reason="budget_exhausted")
         flat = flatten_tool_messages(messages)
         system = "\n\n".join(m["content"] for m in flat if m["role"] == "system")
         convo = [{"role": m["role"], "content": m["content"]} for m in flat if m["role"] != "system"]
