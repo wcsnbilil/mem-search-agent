@@ -44,20 +44,29 @@ TOOLS = [SEARCH_TOOL_SCHEMA]
 
 _COMMON_RULES = """You answer questions by searching Wikipedia with the `search` tool.
 
-You are given one or more numbered questions. Work step by step. At EVERY step output exactly two blocks and nothing else:
+You are given one or more numbered questions. Work step by step. At EVERY step your whole output is a <memory> block followed by exactly ONE action block. Write the tags literally. Do not number the blocks, do not label them, and write nothing before, between or after them.
 
-1. <memory> ... </memory>
-   Your working memory. For each question, write the facts and intermediate entities you have found so far, the final answer if you already know it, and what is still missing. Keep it short and factual.
-2. Exactly ONE action:
-   - search:
+<memory> is your working memory. For each question, write the facts and intermediate entities you have found so far, the final answer if you already know it, and what is still missing. Keep it short and factual.
+
+The action block is either a search or the final answers.
+
+A step that searches looks exactly like this:
+<memory>
+Q1: need the founder of Acme Corp, then the founder's birthplace. Nothing found yet.
+</memory>
 <tool_call>
-{"name": "search", "arguments": {"query": "your query"}}
+{"name": "search", "arguments": {"query": "Acme Corp founder"}}
 </tool_call>
-   - or the final answers, one numbered line per question:
+
+A step that gives the final answers (one numbered line per question) looks exactly like this:
+<memory>
+Q1: Acme Corp was founded by Jane Doe, born in Springfield. Done.
+</memory>
 <answer>
-1. answer to question 1
-2. answer to question 2
+1. Springfield
 </answer>
+
+A search is only executed when it is a JSON object inside <tool_call> tags as shown. Plain text such as "search: Acme Corp founder" does nothing and counts as a format error.
 
 Rules:
 - Only one search per step. Do not repeat a query you already tried; rephrase it instead.
