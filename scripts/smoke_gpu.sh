@@ -25,4 +25,4 @@ python -m memsearch.data.build_rl --tasks "$W/tasks/val.jsonl" --split val --out
 DATA=$W CKPT=$W/ckpt OUT=$W/out INIT=$MODEL_PATH TOOL_CONFIG=$ROOT/configs/search_tool_toy.yaml \
 TRAIN_BATCH=8 MINI_BATCH=8 ROLLOUT_N=4 LOGGER='["console"]' \
     bash "$ROOT/scripts/31_train_grpo.sh" "$MODE" \
-    trainer.total_training_steps=2 trainer.test_freq=1 trainer.save_freq=-1 trainer.val_before_train=True
+    trainer.total_training_steps=2 trainer.test_freq=1 trainer.save_freq=-1 trainer.val_before_train=True "${@:2}"

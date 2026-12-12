@@ -23,6 +23,10 @@ fi
 EXTRA=()
 if [ "$LORA_RANK" != 0 ]; then
     EXTRA+=(actor_rollout_ref.model.lora_rank="$LORA_RANK" actor_rollout_ref.model.lora_alpha=$((LORA_RANK * 2)))
+    # With LoRA, let vLLM load the base weights itself so that only the adapter is synced each step;
+    # the default (dummy weights + full state-dict sync) costs an extra full fp32 copy of the model in memory.
+    # (layered_summon=True would lower the peak further but fails on a single GPU: FSDP NO_SHARD + offload_to_cpu.)
+    EXTRA+=(actor_rollout_ref.rollout.load_format=safetensors)
 fi
 if [ "$ENABLE_THINKING" != unset ]; then
     EXTRA+=(+data.apply_chat_template_kwargs.enable_thinking="$ENABLE_THINKING")
@@ -58,6 +62,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.temperature=1.0 \
     actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
     actor_rollout_ref.rollout.gpu_memory_utilization="${ROLLOUT_GPU_UTIL:-0.45}" \
+    actor_rollout_ref.rollout.max_model_len="${MAX_MODEL_LEN:-$((PROMPT_LEN + RESP_LEN))}" \
     actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=4 \
     actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=True \
     actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu="${TOKENS_PER_GPU:-16384}" \
