@@ -151,13 +151,19 @@ class ClaudeLLM:
         flat = flatten_tool_messages(messages)
         system = "\n\n".join(m["content"] for m in flat if m["role"] == "system")
         convo = [{"role": m["role"], "content": m["content"]} for m in flat if m["role"] != "system"]
-        response = await self.client.messages.create(
+        kwargs: dict[str, Any] = dict(
             model=self.model,
             max_tokens=self.max_tokens,
             system=system,
             messages=convo,
             output_config={"effort": self.effort},
         )
+        if "haiku" in self.model:  # Haiku has no server-side refusal fallback
+            response = await self.client.messages.create(**kwargs)
+        else:  # on a policy refusal, the API retries the request on a fallback model it picks
+            response = await self.client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+            )
         if response.stop_reason == "refusal":
             text = ""
         else:
