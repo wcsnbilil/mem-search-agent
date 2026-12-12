@@ -104,7 +104,7 @@ async def test_memory_loop_returns_one_output_per_step(tmp_path):
 
     # old history is really gone: step 4's prompt holds step 3's memory/result but not step 1's query
     p1, p4 = server.prompts[0], server.prompts[3]
-    assert "<search_result" not in p1 and "Step counter: 3" in p4 and "Step counter: 1" not in p4
+    assert "<tool_response>" not in p1 and "<tool_response>" in p4 and "Step counter: 3" in p4 and "Step counter: 1" not in p4
     assert "[Step 3/8 used.]" in p4
     # context does not grow with the number of steps
     lens = [len(o.prompt_ids) for o in outputs]

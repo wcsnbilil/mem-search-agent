@@ -140,12 +140,18 @@ def tool_response_text(docs: list[dict[str, Any]], steps_used: int, max_turns: i
 
 
 def memory_state_block(memory: str, query: str, result_text: str) -> str:
-    """The only carried-over context in memory mode."""
+    """The only carried-over context in memory mode.
+
+    The result is wrapped in <tool_response>, the same tag Qwen's template uses in full mode.
+    A custom <search_result> tag made the base model answer with <search>query</search>
+    instead of a <tool_call> block.
+    """
     mem = memory.strip() or "(empty)"
     return (
-        "\n\n---\nEarlier steps are hidden. Below are your latest memory and the latest search result.\n"
+        "\n\n---\nEarlier steps are hidden. Below are your latest memory and the response to your latest search.\n"
         f"<memory>\n{mem}\n</memory>\n"
-        f"<search_result query={json.dumps(query, ensure_ascii=False)}>\n{result_text}\n</search_result>"
+        f"Your latest search query: {json.dumps(query, ensure_ascii=False)}\n"
+        f"<tool_response>\n{result_text}\n</tool_response>"
     )
 
 
