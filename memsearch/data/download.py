@@ -78,8 +78,21 @@ def download_wiki(out_dir: str, with_index: bool = True) -> None:
     corpus = os.path.join(out_dir, "wiki-18.jsonl")
     if not os.path.exists(corpus):
         gz = hf_hub_download("PeterJinGo/wiki-18-corpus", "wiki-18.jsonl.gz", repo_type="dataset", local_dir=out_dir)
-        with gzip.open(gz, "rb") as fin, open(corpus, "wb") as fout:
-            shutil.copyfileobj(fin, fout, length=1 << 24)
+        # Despite its name the file is a gzipped tar archive holding a single jsonl member. A plain
+        # gunzip leaves a 512-byte tar header glued to the first passage and NUL padding at the end,
+        # which shows up later as "corpus has one more passage than the index".
+        with gzip.open(gz, "rb") as probe:
+            is_tar = probe.read(512)[257:262] == b"ustar"
+        if is_tar:
+            import tarfile
+
+            with tarfile.open(gz, "r:gz") as tar:
+                member = next(m for m in tar if m.isfile())
+                with tar.extractfile(member) as fin, open(corpus, "wb") as fout:
+                    shutil.copyfileobj(fin, fout, length=1 << 24)
+        else:
+            with gzip.open(gz, "rb") as fin, open(corpus, "wb") as fout:
+                shutil.copyfileobj(fin, fout, length=1 << 24)
         os.remove(gz)
     print(f"corpus: {corpus}")
     index = os.path.join(out_dir, "e5_Flat.index")
