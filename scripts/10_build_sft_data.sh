@@ -36,7 +36,8 @@ python -m memsearch.data.compose --pools "$DATA"/pools/{hotpotqa,2wikimultihopqa
 
 # C. Teacher trajectories (memory mode).
 python -m memsearch.data.gen_teacher --tasks "$DATA/tasks/sft_tasks.jsonl" --out "$DATA/teacher/trajs.jsonl" \
-    --backend chat --base-url "$TEACHER_URL" --model "$TEACHER_MODEL" --temperature 0.7 --max-tokens 768 \
+    --backend "${TEACHER_BACKEND:-chat}" --base-url "$TEACHER_URL" --model "$TEACHER_MODEL" --temperature 0.7 \
+    --max-tokens "${TEACHER_MAX_TOKENS:-768}" \
     --mode memory --retriever-url "$RETRIEVER_URL" --concurrency "${TEACHER_CONCURRENCY:-16}"
 
 # D. SFT parquet

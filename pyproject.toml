@@ -22,6 +22,8 @@ test = ["pytest", "pytest-asyncio", "rank_bm25", "fastapi", "uvicorn"]
 retrieval = ["fastapi", "uvicorn", "faiss-cpu", "transformers", "torch", "rank_bm25", "huggingface_hub"]
 # data building / evaluation clients
 pipeline = ["transformers", "huggingface_hub", "datasets", "matplotlib"]
+# Claude as the teacher model (backend "claude")
+claude = ["anthropic"]
 
 [tool.setuptools.packages.find]
 include = ["memsearch*"]

@@ -1,10 +1,11 @@
 """LLM backends used OUTSIDE of verl training (teacher data generation, pass-rate filtering, evaluation).
 
-Three backends share one `generate(messages) -> LLMOutput` interface:
+Four backends share one `generate(messages) -> LLMOutput` interface:
 
   ChatLLM      Any OpenAI-compatible chat endpoint. Used for teacher models, hosted or
                self-served. The tool description is appended to the system prompt, and
                structured tool_call / tool messages are flattened to plain text.
+  ClaudeLLM    Claude as the teacher, through the Anthropic SDK, with the same flattening.
   TemplateLLM  Renders the prompt locally with the student's chat template, then calls
                vLLM's /v1/completions. This keeps evaluation prompts token-identical to
                what verl feeds the model during training, including tool rendering.
@@ -123,6 +124,56 @@ class ChatLLM(_HTTPBase):
         )
 
 
+class ClaudeLLM:
+    """Teacher backend for Claude via the official Anthropic SDK (reads ANTHROPIC_API_KEY).
+
+    Current Claude models always think adaptively and reject sampling parameters, so temperature
+    and top_p are not sent; thinking depth is set with `effort`. Thinking tokens count against
+    max_tokens, so give this backend a larger budget than the visible reply needs.
+    """
+
+    def __init__(
+        self,
+        model: str = "claude-haiku-5-5",
+        api_key: str | None = None,
+        max_tokens: int = 4096,
+        effort: str = "low",
+        max_retries: int = 5,
+        timeout: float = 300.0,
+    ):
+        import anthropic
+
+        self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=max_retries, timeout=timeout)
+        self.model, self.max_tokens, self.effort = model, max_tokens, effort
+
+    async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
+        """Generates one assistant message; the first system message becomes the top-level system prompt."""
+        flat = flatten_tool_messages(messages)
+        system = "\n\n".join(m["content"] for m in flat if m["role"] == "system")
+        convo = [{"role": m["role"], "content": m["content"]} for m in flat if m["role"] != "system"]
+        response = await self.client.messages.create(
+            model=self.model,
+            max_tokens=self.max_tokens,
+            system=system,
+            messages=convo,
+            output_config={"effort": self.effort},
+        )
+        if response.stop_reason == "refusal":
+            text = ""
+        else:
+            text = "".join(b.text for b in response.content if b.type == "text")
+        return LLMOutput(
+            text=text,
+            prompt_tokens=response.usage.input_tokens,
+            completion_tokens=response.usage.output_tokens,
+            finish_reason=response.stop_reason,
+        )
+
+    async def aclose(self) -> None:
+        """Closes the underlying HTTP client."""
+        await self.client.close()
+
+
 class TemplateLLM(_HTTPBase):
     """Render the prompt locally with the student's chat template, then call /v1/completions."""
 
@@ -194,7 +245,7 @@ class ScriptedLLM:
 def add_llm_args(parser: Any, prefix: str = "") -> None:
     """Shared CLI flags for every script that needs a model endpoint."""
     p = prefix
-    parser.add_argument(f"--{p}backend", choices=["chat", "template", "toy"], default="template")
+    parser.add_argument(f"--{p}backend", choices=["chat", "claude", "template", "toy"], default="template")
     parser.add_argument(f"--{p}base-url", default="http://127.0.0.1:8001/v1")
     parser.add_argument(f"--{p}model", default="default")
     parser.add_argument(f"--{p}api-key", default=None, help="defaults to $OPENAI_API_KEY or EMPTY")
@@ -221,6 +272,8 @@ def build_llm(args: Any, prefix: str = "") -> Any:
         from memsearch.retrieval.toy import ToyPolicy
 
         return ScriptedLLM(ToyPolicy(seed=0, p_wrong=0.3, p_malformed=0.1))
+    if backend == "claude":
+        return ClaudeLLM(g("model"), api_key=g("api-key") or None, max_tokens=g("max-tokens"))
     if backend == "chat":
         return ChatLLM(
             g("base-url"), g("model"), api_key=api_key, temperature=g("temperature"), top_p=g("top-p"),
