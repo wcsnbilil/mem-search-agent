@@ -1,49 +1,52 @@
 [中文](README.md) | **English**
 
-# memsearch: a multi-hop search agent with memory compression (data → SFT → GRPO → eval)
+# memsearch
 
-In one sentence: teach a small 4B–8B model to answer multi-hop questions with a local Wikipedia retriever, and keep it from drowning in context when the task gets long (8 or 16 questions in one go). At every step the model writes a `<memory>` block, the old conversation history is dropped, and reinforcement learning teaches the model what is worth remembering.
+Multi-hop search QA with a small model (4B to 8B). Retrieval is a local Wikipedia index. Training runs on [verl](https://github.com/volcengine/verl).
 
-Training runs on [verl](https://github.com/volcengine/verl), ByteDance's open-source RL framework (the latest `ToolAgentLoop` plus a custom search tool).
+The problem is long tasks. Put 8 or 16 questions in one task and the search results fill the context fast. Here the model writes a `<memory>` block at every step and the old history is dropped. At the next step it sees only the task, its last memory and the last search results. There are no labels for what to remember. GRPO learns it from whether the final answers are right. The idea comes from [MEM1](https://arxiv.org/abs/2506.15841).
 
-## Current status (read this first)
+The repo covers data building, SFT, GRPO and evaluation.
 
-**All code is written, and everything that can be tested on CPU has been tested. Not a single GPU training step has been run, so this repository contains no experimental numbers yet.**
+## Status
 
-| Verified (CPU, all 24 tests pass) | Not verified (needs a GPU) |
-|---|---|
-| Core logic: parsing, scoring, reward, both context modes | Training and inference with a real Qwen3 model |
-| Both agent loops run on the **real verl classes** (a scripted policy stands in for the model) | vLLM rollouts, GPU memory and speed |
-| SFT data loads correctly in verl's `MultiTurnSFTDataset`, with loss only on assistant tokens | Token-merging checks under the real Qwen3 chat template |
-| Every parameter name in the training scripts is validated against verl's configs | Downloading data and indexes from HuggingFace (unreachable from where this was built) |
-| Retrieval service (HTTP, dynamic batching, Flat → IVF index conversion) | Real retrieval quality of E5 over 21M Wikipedia passages |
-| The whole pipeline runs end to end on toy data | All hyperparameters (they are experience-based starting values) |
+The code is done and all 24 CPU tests pass. The full GPU training has not been run yet, so the results table below is empty.
 
-Once you have a GPU, follow [docs/GPU_RUNBOOK.md](docs/GPU_RUNBOOK.md) (in Chinese) step by step. Its first step is a smoke test of ten-odd minutes, designed to surface the right-hand column as early as possible.
+Tested on CPU:
 
-## One-minute tour (no GPU needed)
+- Parsing, scoring, reward, both context modes
+- Both agent loops run on the real verl classes, with a scripted policy in place of the model
+- verl's `MultiTurnSFTDataset` reads the SFT data, and loss is on assistant tokens only
+- Every parameter name in the training scripts is checked against verl's configs
+- Retrieval service: HTTP, dynamic batching, Flat to IVF conversion
+- The whole pipeline runs end to end on toy data
+
+Needs a GPU to confirm:
+
+- Training and inference with a real Qwen3, vLLM rollout memory and speed
+- Token-merging checks under the real Qwen3 chat template
+- E5 retrieval quality over 21M Wikipedia passages
+- Hyperparameters. They are starting values.
+
+GPU steps are in [docs/GPU_RUNBOOK.md](docs/GPU_RUNBOOK.md) (Chinese).
+
+## Quick start
+
+No GPU needed.
 
 ```bash
 pip install -e ".[test]"
-bash scripts/smoke_cpu.sh        # runs the whole pipeline on a built-in fictional world with a scripted policy
-python -m pytest -q              # also runs the verl integration tests if verl is installed
+bash scripts/smoke_cpu.sh
+python -m pytest -q
 ```
 
-The numbers printed by `smoke_cpu.sh` come from the scripted policy and mean nothing; they only show that the data flows. Afterwards, look in `/tmp/memsearch_smoke` to see what each stage reads and writes. That is the fastest way to understand the project.
+`smoke_cpu.sh` runs the whole pipeline on a small made-up corpus with a scripted policy. The numbers it prints mean nothing. They only show that data flows through. Each stage's inputs and outputs are in `/tmp/memsearch_smoke`.
 
-## The five parts of the project
+If verl is installed, pytest also runs the verl integration tests.
 
-| Part | What it does | Code |
-|---|---|---|
-| Data | Compose multi-hop questions into multi-objective long tasks, filter by pass rate, generate teacher trajectories | `memsearch/data/` |
-| Model | Qwen3-4B-Instruct + local E5 Wikipedia retrieval + verl agent loop | `memsearch/verl_ext/`, `memsearch/retrieval/` |
-| Algorithm | SFT cold start → GRPO (answer F1 + format score) → memory compression | `memsearch/reward.py`, `memsearch/episode.py` |
-| Evaluation | EM/F1 on 5 datasets, the accuracy drop at task lengths 1/4/8/16, process metrics | `memsearch/eval/` |
-| Tuning | Rule-based bad-case attribution, each category mapped to a knob | `memsearch/eval/badcase.py` |
+## What the model outputs
 
-## Core design: what the model outputs and what it sees at each step
-
-At every step the model outputs exactly two blocks (defined in `memsearch/prompts.py`):
+Two blocks at every step, defined in `memsearch/prompts.py`:
 
 ```
 <memory>
@@ -54,90 +57,99 @@ Q1: the director is X, X's birthplace still missing. Q2: answer confirmed, 1998.
 </tool_call>
 ```
 
-When all questions are answered, the second block becomes `<answer>`, one line per question.
+When all questions are answered, the second block is `<answer>` with one line per question.
 
-There are two context modes, and **the only difference is what the model sees at the next step**:
+## Two context modes
 
 ```
-full (baseline)                              memory (the contribution)
+full (baseline)                              memory
 system                                       system
 user: task (k questions)                     user: task (k questions)
 assistant: memory₁ + search₁                       + the previous memory
 tool: results₁                                     + the previous search results
-assistant: memory₂ + search₂                 (everything older is discarded)
+assistant: memory₂ + search₂                 (everything older is dropped)
 tool: results₂
 ... (keeps growing)
 ```
 
-- full mode: context grows linearly with the number of steps. Sixteen questions take roughly 40+ steps, each bringing in about 500 tokens of passages, which quickly exceeds the lengths seen in training.
-- memory mode: context size stays roughly constant. The price is that anything not written into `<memory>` is gone for good, so "what to remember" becomes a skill the model has to learn.
+In full mode the context grows with every step. Sixteen questions take about 40 steps, and each step adds about 500 tokens of passages. That soon goes past the lengths seen in training.
 
-Both modes share the same prompt, the same search tool, the same SFT trajectories and the same reward function. Any gap between them can therefore only come from context management, which is the basic requirement of an ablation.
+In memory mode the context stays about the same size. Anything not written into `<memory>` is lost, so the model has to learn what to keep.
 
-### How memory mode plugs into GRPO (the most likely interview follow-up)
+Both modes use the same prompt, search tool, SFT trajectories and reward. The only thing that differs is how context is handled.
 
-Ordinary multi-turn RL treats a trajectory as one ever-growing token sequence and masks tool-response tokens out of the loss. Memory mode rebuilds the context at every step, so a trajectory is no longer one contiguous sequence.
+## How memory mode fits into GRPO
 
-The approach (`MemorySearchAgentLoop` in `memsearch/verl_ext/agent_loops.py`): a T-step trajectory is split into T independent `(prompt, response)` segments, and `run()` returns them as a list. verl's current trainer natively supports this "one trajectory, many outputs" shape: it computes the group-relative advantage from the final segment's reward only, then broadcasts that same advantage to every segment of the trajectory.
+Normal multi-turn RL treats a trajectory as one growing token sequence and masks the tool tokens. Memory mode rebuilds the context at every step, so the trajectory is not one sequence and that does not work.
 
-The effect: step 3 fails to record a key fact → the final answer is wrong → the whole trajectory gets a negative advantage → the memory written at step 3 is pushed down. The model receives no direct supervision on what to remember; it is all inferred backwards from whether the final answer was right.
+`MemorySearchAgentLoop` in `memsearch/verl_ext/agent_loops.py` splits a T-step trajectory into T separate `(prompt, response)` pairs, and `run()` returns them as a list. The verl trainer accepts several outputs for one trajectory. It computes the group advantage from the last segment's reward and gives the same advantage to every segment.
 
-## What each stage does, and why
+Say step 3 fails to write down a fact. The final answer is wrong, the trajectory gets a negative advantage, and the memory written at step 3 becomes less likely.
 
-### 1. Data (`scripts/10_build_sft_data.sh`, `scripts/30_build_rl_data.sh`)
+## Data
 
-**Raw material**: the training sets of HotpotQA, 2WikiMultiHopQA and MuSiQue. All three are multi-hop but differ in style (HotpotQA is more natural, 2Wiki is template-generated with strict reasoning chains, MuSiQue is the hardest and shortcut-resistant). Mixing them keeps the model from learning a single question style. Each training set is split in half, one half for SFT and one for RL, so the two stages never share questions.
+Scripts: `scripts/10_build_sft_data.sh` and `scripts/30_build_rl_data.sh`.
 
-**Composing multi-objective tasks** (`compose.py`): k unrelated questions are packed into one task. Reason: a single multi-hop question needs only 2–4 searches, so context never blows up and a memory mechanism has nothing to do. Once packed, trajectory length grows linearly with k, and the model still has to remember the answer to question 1 while working on question 4. Training uses k=1–4; testing extrapolates to 8 and 16.
+The source data is the training sets of HotpotQA, 2WikiMultiHopQA and MuSiQue. HotpotQA questions read more naturally, 2Wiki is template-generated, and MuSiQue is the hardest. Mixing them stops the model from learning one question style. Each training set is split in half: one half for SFT, one for RL.
 
-**Pass-rate filtering** (`passrate.py`), used twice for different purposes:
+`compose.py` packs k unrelated questions into one task. A single multi-hop question needs 2 to 4 searches, so the context never fills up and memory has nothing to do. Packed tasks get longer with k, and the model still needs the answer to question 1 while working on question 4. Training uses k=1 to 4. Testing goes up to 8 and 16.
 
-| When | Which model | Questions kept | Why |
+`passrate.py` filters questions by pass rate, twice:
+
+| When | Model | Kept | Why |
 |---|---|---|---|
-| Before building SFT data | Base model | pass rate ≤ 0.75 | If the base model already answers a question easily, even a perfect teacher trajectory teaches nothing new |
-| Before building RL data | SFT model | 0 < pass rate < 1 | GRPO's advantage is relative within a group. If all rollouts are right or all wrong, every advantage is 0 and the question burns compute for nothing |
+| Before SFT data | Base model | pass rate ≤ 0.75 | Teacher trajectories teach nothing on questions the base model already gets |
+| Before RL data | SFT model | 0 < pass rate < 1 | GRPO's advantage is relative within a group. All right or all wrong gives zero advantage |
 
-**Teacher trajectories** (`gen_teacher.py`): a strong model solves the tasks in the real retrieval environment, in memory mode. A trajectory is kept only if all answers are correct, every step is well-formed, there is no repeated search, at least one search was made, and no memory is overlong. Rejection reasons are counted, which doubles as a bad-case report for the teacher.
+`gen_teacher.py` has a strong model solve the tasks against the real retriever in memory mode. A trajectory is kept if every answer is correct, every step is well-formed, no search is repeated, there is at least one search, and no memory is too long. Rejection reasons are counted. The teacher also sees only its own memory at each step, so what it writes is enough to continue from.
 
-Running the teacher in memory mode has a benefit: it too only sees its own memory at each step, so the memory it writes is by construction "enough to continue from this text alone".
+`build_sft.py` makes two SFT datasets from the same trajectories. The memory version has one sample per step. Its input is the task, the previous memory and the previous search results, the same as at inference. The full version has one sample per trajectory, a standard multi-turn tool-calling conversation.
 
-**One batch of trajectories, two SFT datasets** (`build_sft.py`):
-- memory version: one sample per step, whose input is "task + previous memory + previous search results". The training context must match inference exactly; old history is gone at inference, so it must not appear in training samples.
-- full version: one sample per trajectory, a standard multi-turn tool-calling conversation.
+## Model and retrieval
 
-### 2. Model and retrieval
+The default student is `Qwen/Qwen3-4B-Instruct-2507`. It does not emit `<think>`, which saves tokens. For `Qwen/Qwen3-8B`, set `ENABLE_THINKING=false`.
 
-- **Student model**: `Qwen/Qwen3-4B-Instruct-2507` by default. It is a pure non-thinking variant and never emits `<think>`, which saves tokens and avoids handling reasoning content in the template. For `Qwen/Qwen3-8B`, set `ENABLE_THINKING=false`.
-- **Retrieval**: `intfloat/e5-base-v2` over the 2018 Wikipedia dump (21M passages of about 100 words), returning 3 passages per query. Everything runs locally: no API cost, and experiments stay reproducible (online search results change daily).
-- **Retrieval service** (`retrieval/server.py`) uses dynamic batching: during rollout hundreds of trajectories each send one query at a time, and the server groups requests arriving within 10 ms into one batch for encoding and search.
-- **Index**: the published Flat index is about 64GB and brute-force search needs a GPU. `build_index.py convert` turns it into IVF-SQ8 (about 16GB), which searches in milliseconds on CPU and leaves the GPU to the model, at a small cost in recall.
+Retrieval uses `intfloat/e5-base-v2` over the 2018 Wikipedia dump: 21M passages of about 100 words, 3 passages per query. It all runs locally. There is no API cost, and results do not change from day to day the way online search does.
 
-### 3. Algorithm
+`retrieval/server.py` batches requests. During rollout, hundreds of trajectories each send one query at a time. The server groups requests that arrive within 10 ms and encodes and searches them together.
 
-**SFT cold start** (`scripts/20_train_sft.sh`): the goal is not a high score but a model that reliably emits the right format and has learned the basic routine of "find the bridge entity, then search the next hop". Without it, RL starts with almost no non-zero reward and cannot learn.
+The published Flat index is about 64GB and needs a GPU to be fast. `build_index.py convert` turns it into IVF-SQ8, about 16GB. That takes a few milliseconds per query on CPU and leaves the GPU for the model. Recall drops a little.
 
-**GRPO** (`scripts/31_train_grpo.sh`): 8 rollouts per task, with the group mean as baseline, so no critic has to be trained.
+## Training
 
-**Reward** (`reward.py`):
+SFT (`scripts/20_train_sft.sh`) gets the model to output the format reliably and to find the bridge entity before searching the next hop. Without it, RL starts with almost no non-zero reward.
+
+GRPO (`scripts/31_train_grpo.sh`) samples 8 rollouts per task and uses the group mean as the baseline. There is no critic.
+
+The reward is in `reward.py`:
 
 ```
 reward = 0.8 × answer score + 0.2 × format score
 answer score = mean F1 over the k questions
-format score = only awarded when a complete <answer> is given; equals the fraction of well-formed steps
+format score = given only with a complete <answer>; the fraction of well-formed steps
 ```
 
-- F1 rather than EM: multi-objective tasks already give partial credit (3 of 4 questions right), and F1 adds another layer, making the signal denser. Evaluation reports both EM and F1.
-- The format weight is only 0.2: it exists so a model whose format collapses still gets some signal. Any higher and the model would protect format and ignore correctness.
-- The repeated-search penalty is off by default, kept as a knob to turn on after bad-case analysis (`repeat_penalty` in `configs/agent_loops.yaml`).
+F1 is used because it gives a denser signal than EM. Evaluation reports both.
 
-### 4. Evaluation (`scripts/40_eval.sh`, `scripts/41_report.sh`)
+The format score is only 0.2 of the reward. It gives some signal when the format breaks. With a larger weight the model would care only about format.
 
-- **Standard single-question evaluation**: 500 questions each from NQ, HotpotQA, 2Wiki and MuSiQue, plus all 125 of Bamboogle. NQ is single-hop; Bamboogle never appears in training and tests generalization.
-- **Long-horizon scaling evaluation**: 320 fixed multi-hop questions, packed 1, 4, 8 and 16 per task into four files. The four files contain **the same questions**, so any accuracy drop as k grows can only be attributed to task length. This is the key experiment for showing the memory mechanism matters.
-- **Process metrics**: mean turns, number of searches, peak context length, format error rate, repeated-search rate.
-- Evaluation prompts are rendered locally with the student's own chat template, token-for-token identical to verl training.
+The repeated-search penalty is off by default. The switch is `repeat_penalty` in `configs/agent_loops.yaml`.
 
-Comparisons to run (numbers to be filled in once experiments exist):
+Each task gets at most 3k+2 steps. In memory mode the model cannot count its own steps, so the tool response says how many are used.
+
+## Evaluation
+
+Scripts: `scripts/40_eval.sh` and `scripts/41_report.sh`.
+
+Single-question sets: 500 questions each from NQ, HotpotQA, 2Wiki and MuSiQue, and all 125 from Bamboogle. NQ is single-hop. Bamboogle is never seen in training and checks generalization.
+
+Long-task sets: 320 fixed multi-hop questions, packed 1, 4, 8 and 16 per task into four files. The four files hold the same questions, so the drop in accuracy as k grows is due to task length.
+
+Process metrics: mean turns, number of searches, peak context length, format error rate, repeated-search rate.
+
+Evaluation prompts are rendered locally with the student's own chat template, so the tokens match verl training.
+
+Results (to be filled in):
 
 | Model | Mode | Single-question EM/F1 | k=1 | k=4 | k=8 | k=16 | Peak context |
 |---|---|---|---|---|---|---|---|
@@ -147,68 +159,61 @@ Comparisons to run (numbers to be filled in once experiments exist):
 | SFT + GRPO | full | | | | | | |
 | SFT + GRPO | memory | | | | | | |
 
-### 5. Tuning: bad-case analysis (`eval/badcase.py`)
+## Failure analysis
 
-Every wrong answer is attributed along an "evidence chain": did the trajectory end normally → was the evidence ever retrieved → was it written down → was it carried to the end.
+`eval/badcase.py` puts each wrong answer into one category. It checks in order: did the trajectory finish, was the evidence retrieved, was it written to memory, was it still there at the end.
 
 | Category | Meaning | What to adjust |
 |---|---|---|
-| `context_overflow` | Context too long | Structural problem of full mode; motivates memory |
-| `budget_exhausted` | Step budget used up without answering | Step budget, repeated-search penalty |
-| `format_break` | Format collapsed, trajectory aborted | SFT data volume, format weight |
-| `no_search` | Answered without searching | Tighten pass-rate filtering |
-| `retrieval_miss` | Searched, but the evidence never showed up | Query quality (RL), retriever |
-| `evidence_ignored` | Evidence showed up but was not written to memory | Memory writing |
-| `memory_lost` | Written down once, dropped later | Memory retention, the failure memory + RL targets directly |
-| `wrong_extraction` | The final memory holds the answer, yet the answer is wrong | Answer format, answer normalization |
+| `context_overflow` | Context too long | A problem of full mode itself |
+| `budget_exhausted` | Out of steps before answering | Step limit, repeated-search penalty |
+| `format_break` | Bad format, trajectory stopped | SFT data size, format weight |
+| `no_search` | Answered without searching | Tighter pass-rate filter |
+| `retrieval_miss` | Searched, but the evidence never came up | Query quality, retriever |
+| `evidence_ignored` | Evidence came up but was not written to memory | Memory writing |
+| `memory_lost` | Written once, dropped later | Memory retention |
+| `wrong_extraction` | Final memory has the answer, but the answer is wrong | Answer format, normalization |
 
-Attribution approximates "evidence present" by whether a gold answer string appears in the text, so it is heuristic. Each category in the report comes with raw examples, and conclusions should be spot-checked by hand.
+The check is whether a gold answer string appears in the text, so it is not exact. Each category in the report has raw examples. Check a sample by hand before trusting the counts.
 
-## Decisions made on your behalf
+## Design choices
 
-These were chosen without asking; all can be changed:
-
-| Decision | Choice | Reason | Where to change |
-|---|---|---|---|
-| Student model | Qwen3-4B-Instruct-2507 | Pure non-thinking variant, least hassle, cheapest to rent for | `MODEL_PATH` in `scripts/env.sh` |
-| Output format | `<memory>` + hermes-style `<tool_call>` | hermes is the native format of both Qwen's template and verl's parser | `prompts.py` |
-| Where memory-mode state lives | Appended to the user message | Each step is a clean single-turn sample, so SFT loss falls only on the current step | `prompts.py`, `episode.py` |
-| Shared trajectories for baseline and memory | Shared | The ablation changes one variable, and teacher cost is halved | `build_sft.py` |
-| Where reward is computed | Inside the agent loop | It needs per-step format and search records, easiest to get there | `agent_loops.py` |
-| Step budget | 3 steps per question + 2, and the model is told how many it has used | In memory mode the model cannot count its own steps | `HarnessConfig` |
-| QA data source | FlashRAG unified format | One parser for five datasets | `data/download.py` |
-| Corpus and index | wiki-18 + E5 index published by the Search-R1 authors | Skips the GPU time of encoding 21M passages | `data/download.py` |
-| Index type | IVF16384,SQ8, nprobe=64 | CPU retrieval, GPU left for training | `scripts/01_download.sh` |
-| Teacher model | Any OpenAI-compatible endpoint, DashScope's address filled in by default | Use whatever you have, or serve a large model locally | `scripts/env.sh` |
-| Logging | tensorboard by default | Works offline | `LOGGER` in `scripts/env.sh` |
-| verl version | Pinned to commit `bb7ae42a` | verl's interfaces move fast; pinning keeps the scripts working | `scripts/00_setup_env.sh` |
-
-Not done: rsi (out of scope by agreement); the ARPO fallback is not implemented.
+| Choice | Why | Where |
+|---|---|---|
+| Output is `<memory>` plus a hermes-style `<tool_call>` | Qwen's template and verl's parser both use the hermes format | `prompts.py` |
+| Memory-mode state goes in the user message | Each step is a single-turn sample, so SFT loss is on the current step only | `prompts.py`, `episode.py` |
+| Reward is computed inside the agent loop | It needs per-step format and search records, which are at hand there | `agent_loops.py` |
+| QA data in FlashRAG's unified format | One parser for five datasets | `data/download.py` |
+| Corpus and index from Search-R1 (wiki-18, E5) | No need to encode 21M passages | `data/download.py` |
+| Index is IVF16384,SQ8 with nprobe=64 | Search on CPU | `scripts/01_download.sh` |
+| Teacher is any OpenAI-compatible endpoint | A locally served large model works too | `scripts/env.sh` |
+| Logging defaults to tensorboard | Works offline | `LOGGER` in `scripts/env.sh` |
+| verl pinned to commit `bb7ae42a` | verl's interfaces change often | `scripts/00_setup_env.sh` |
 
 ## Layout
 
 ```
 memsearch/
-  prompts.py      the protocol: prompts, tool schema, context rendering for both modes
-  parsing.py      parses one model step and reports format error codes
+  prompts.py      prompts, tool schema, context rendering for both modes
+  parsing.py      parses one model step, returns format error codes
   scoring.py      answer normalization, EM, F1
   reward.py       trajectory-level reward
-  episode.py      state machine of one task (shared by training, data generation and evaluation)
-  llm.py          model backends used outside verl (chat API / local template + completions / tests)
-  runner.py       runs tasks concurrently, resumable
-  retrieval/      corpus access, E5 + FAISS, HTTP service, client, toy corpus
-  data/           download, task composition, pass-rate filtering, teacher trajectories, SFT and RL data
-  eval/           eval sets, evaluation, comparison tables, bad cases
+  episode.py      state machine for one task, shared by training, data building and eval
+  llm.py          model backends used outside verl
+  runner.py       runs tasks concurrently, can resume
+  retrieval/      corpus, E5 + FAISS, HTTP service, client, toy corpus
+  data/           download, task composition, pass-rate filter, teacher trajectories, SFT and RL data
+  eval/           eval sets, evaluation, comparison tables, failure analysis
   verl_ext/       verl search tool and the two agent loops
 configs/          verl tool config and agent loop registry
-scripts/          GPU scripts 00–41 to run in order, plus CPU and GPU smoke tests
-tests/            24 CPU tests
-docs/GPU_RUNBOOK.md   runbook for a rented GPU (Chinese)
+scripts/          00 to 41 run in order, plus CPU and GPU smoke tests
+tests/            CPU tests
+docs/GPU_RUNBOOK.md   steps for running on a GPU (Chinese)
 ```
 
 ## References
 
 - [verl](https://github.com/volcengine/verl): training framework
-- [MEM1](https://arxiv.org/abs/2506.15841) ([code](https://github.com/MIT-MI/MEM1)): source of the memory-compression and multi-objective-task ideas
-- [Search-R1](https://github.com/PeterGriffinJin/Search-R1): RL design reference for search agents, source of the corpus and index
-- [FlashRAG datasets](https://huggingface.co/datasets/RUC-NLPIR/FlashRAG_datasets): QA data in a unified format
+- [MEM1](https://arxiv.org/abs/2506.15841) ([code](https://github.com/MIT-MI/MEM1)): memory compression and multi-objective tasks
+- [Search-R1](https://github.com/PeterGriffinJin/Search-R1): RL design for search agents, and the source of the corpus and index
+- [FlashRAG datasets](https://huggingface.co/datasets/RUC-NLPIR/FlashRAG_datasets): QA data in one format

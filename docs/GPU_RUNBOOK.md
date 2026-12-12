@@ -1,6 +1,6 @@
-# 租卡操作手册
+# GPU 操作步骤
 
-写在前面：下面的显存、时间、费用都是**估计值，没有实测过**。第 1 步的冒烟测试就是用来把估计换成实测的，先跑它再决定后面租多久。
+下面的显存、时间、费用都是估计值，没有实测过。先跑第 1 步的冒烟测试，拿到实测数字再决定租多久。
 
 ## 0. 租什么机器
 
@@ -26,12 +26,12 @@ bash scripts/smoke_gpu.sh full
 
 冒烟测试不需要维基语料、不需要 SFT。它要回答的问题：
 
-1. **能不能跑通**：2 步训练 + 验证不报错。
-2. **真实 chat template 对不对**：CPU 测试用的是我照着 Qwen 模板手写的测试模板，真模板第一次在这里出场。full 模式启动时 verl 会做一次 token 拼接一致性检查（tokenization sanity check），报错的话先试 `actor_rollout_ref.rollout.multi_turn.tokenization_sanity_check_mode=ignore_strippable`。
-3. **格式错误率**：日志里找 `format_error_rate`。基座模型没学过格式，高一点正常；如果是 1.0，说明提示词或解析有问题，把 `trainer.validation_data_dir` 下 dump 出来的生成结果贴给我看。
-4. **每步多久、显存多少**：`nvidia-smi` 看峰值，日志看每步耗时，据此估算正式训练的时间和费用。
+1. 能不能跑通：2 步训练 + 验证不报错。
+2. 真实 chat template 对不对：CPU 测试用的是照着 Qwen 模板手写的测试模板，真模板在这一步才第一次用到。full 模式启动时 verl 会做一次 token 拼接一致性检查（tokenization sanity check），报错的话先试 `actor_rollout_ref.rollout.multi_turn.tokenization_sanity_check_mode=ignore_strippable`。
+3. 格式错误率：日志里找 `format_error_rate`。基座模型没学过格式，高一点正常；如果是 1.0，说明提示词或解析有问题，去看 `trainer.validation_data_dir` 下 dump 出来的生成结果。
+4. 每步多久、显存多少：`nvidia-smi` 看峰值，日志看每步耗时，据此估算正式训练的时间和费用。
 
-显存不够时按这个顺序调：`LORA_RANK=64` → `ROLLOUT_GPU_UTIL=0.35` → `TOKENS_PER_GPU=8192` → full 模式把 `RESP_LEN` 调小。
+显存不够时按这个顺序调：先 `LORA_RANK=64`，再 `ROLLOUT_GPU_UTIL=0.35`，再 `TOKENS_PER_GPU=8192`，最后 full 模式把 `RESP_LEN` 调小。
 
 ## 2. 下载数据，起检索服务
 
@@ -44,7 +44,7 @@ curl -s localhost:8000/retrieve -H 'content-type: application/json' \
 
 检查返回的 3 段是不是跟问题相关。如果明显不相关，多半是索引和语料行数对不上（服务启动时有断言），或者 E5 模型没下对。
 
-数据集和索引的仓库名取自 FlashRAG 的数据卡片和 Search-R1 的下载脚本，我这边连不上 HuggingFace，没有实际下载过。下载报 404 的话告诉我。
+数据集和索引的仓库名取自 FlashRAG 的数据卡片和 Search-R1 的下载脚本，还没有实际下载验证过。报 404 的话去对应的 HuggingFace 页面核对仓库名。
 
 ## 3. 造 SFT 数据
 
@@ -55,7 +55,7 @@ bash scripts/10_build_sft_data.sh
 ```
 
 - 脚本可以中断后重跑，已经跑完的题会跳过。
-- **教师模型的费用**：默认 6000 个任务，平均每个任务约 7 步，每步输入 1.5k~2k token。粗估输入 6000 万~8000 万 token、输出约 800 万 token，按你用的模型单价自己算一下。想省钱就把 `N_SFT_TASKS` 调小，或者在本机用 vLLM 起一个 Qwen3-32B 当教师（把 `TEACHER_URL` 指到本机）。
+- 教师模型的费用：默认 6000 个任务，平均每个任务约 7 步，每步输入 1.5k~2k token。粗估输入 6000 万~8000 万 token、输出约 800 万 token，按所用模型的单价算一下。想省钱就把 `N_SFT_TASKS` 调小，或者在本机用 vLLM 起一个 Qwen3-32B 当教师（把 `TEACHER_URL` 指到本机）。
 - 建议先用 `N_PER_SOURCE=200 N_SFT_TASKS=100` 小规模跑一遍，看 `gen_teacher` 打印的接受率和拒绝原因，再放大。接受率太低（比如低于 20%）说明教师模型或提示词有问题，先别烧钱。
 - 跑完看一眼 `data/teacher/trajs.jsonl` 里的几条轨迹，确认 memory 写得像样。
 
@@ -69,7 +69,7 @@ bash scripts/20_train_sft.sh full
 
 看验证集 loss 是否下降并趋于平稳。checkpoint 在 `checkpoints/sft_<mode>/` 下的 `huggingface` 目录。
 
-verl 的 SFT 数据集启动时会检查"逐条消息渲染再拼接"和"整段对话一次渲染"的 token 是否一致，不一致会报错。Qwen3-Instruct-2507 应该没问题；万一报错，加 `data.ignore_input_ids_mismatch=True` 并把报错贴给我。
+verl 的 SFT 数据集启动时会检查"逐条消息渲染再拼接"和"整段对话一次渲染"的 token 是否一致，不一致会报错。Qwen3-Instruct-2507 应该没问题；万一报错，加 `data.ignore_input_ids_mismatch=True`，并记下报错。
 
 ## 5. SFT 后先评测一次
 
@@ -127,7 +127,7 @@ bash scripts/41_report.sh base_full sft_full sft_memory grpo_full grpo_memory
 
 按可能性从高到低：
 
-1. **超参数**。学习率、batch、KL 系数、每步 token 上限都是初值。
-2. **verl 多段输出的 batch 行为**。memory 模式一条轨迹产生多段样本，一个训练 batch 的实际样本数是"轨迹数 × 平均步数"。接口层面我对着源码和测试确认过，但真实规模下的显存和速度没有测过。
-3. **真实 chat template 的细节**。见第 1 步。
-4. **提示词**。基座模型如果老是不按格式输出，改 `memsearch/prompts.py`，改完要重造 SFT 和 RL 数据。
+1. 超参数。学习率、batch、KL 系数、每步 token 上限都是初值。
+2. verl 多段输出的 batch 行为。memory 模式一条轨迹产生多段样本，一个训练 batch 的实际样本数是"轨迹数 × 平均步数"。接口对着源码和测试确认过，但真实规模下的显存和速度没有测过。
+3. 真实 chat template 的细节。见第 1 步。
+4. 提示词。基座模型如果老是不按格式输出，改 `memsearch/prompts.py`，改完要重造 SFT 和 RL 数据。
