@@ -145,6 +145,7 @@ class ClaudeLLM:
 
         self.client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=max_retries, timeout=timeout)
         self.model, self.max_tokens, self.effort = model, max_tokens, effort
+        self.n_requests = self.input_tokens = self.output_tokens = 0
 
     async def generate(self, messages: list[dict[str, Any]]) -> LLMOutput:
         """Generates one assistant message; the first system message becomes the top-level system prompt."""
@@ -164,6 +165,9 @@ class ClaudeLLM:
             response = await self.client.beta.messages.create(
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
             )
+        self.n_requests += 1
+        self.input_tokens += response.usage.input_tokens
+        self.output_tokens += response.usage.output_tokens
         if response.stop_reason == "refusal":
             text = ""
         else:
@@ -176,7 +180,12 @@ class ClaudeLLM:
         )
 
     async def aclose(self) -> None:
-        """Closes the underlying HTTP client."""
+        """Prints total token usage (for cost tracking) and closes the underlying HTTP client."""
+        print(
+            f"[claude usage] model={self.model} requests={self.n_requests} "
+            f"input_tokens={self.input_tokens} output_tokens={self.output_tokens}",
+            flush=True,
+        )
         await self.client.close()
 
 
