@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -168,6 +170,10 @@ class ClaudeLLM:
         self.n_requests += 1
         self.input_tokens += response.usage.input_tokens
         self.output_tokens += response.usage.output_tokens
+        usage_log = os.environ.get("CLAUDE_USAGE_LOG")
+        if usage_log:  # one line per request, for live cost tracking (e.g. a dashboard)
+            with open(usage_log, "a") as f:
+                f.write(f"{time.time():.0f} {self.model} {response.usage.input_tokens} {response.usage.output_tokens}\n")
         if response.stop_reason == "refusal":
             text = ""
         else:
